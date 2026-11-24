@@ -111,3 +111,12 @@ Decisions (user 2026-11-03): Qr1 (b) 4 concurrent single-rank flows per node; Qr
 - Next: debug on m0.4 1000..1060 (4 configs, one per GPU), pdebug 30m -> single-rank time per config -> NPER.
 Round-2 debug (2026-11-04, m0.4 1000..1060, 4 single-rank flows): ~955 s/config per GPU (node throughput ~239 s/config,
 ~ the 4-rank 225 s, no MPI); h5 written for all 4; Q5Li(t=6) conf 1000 = -24.983 (= round 1). NPER -> 52 (13/GPU/4h).
+Round-2 production: 41 jobs (wflowh5_<tag>) QUEUED 2026-11-04. After they finish: DRYRUN=1 driver | grep -v "^done"
+(must be empty; else rerun the driver), then ./rsync_pull_wflow_q_claude.sh, then add the h5 reader to
+wflow_q_parse_claude.py and rebuild the Q plots (+ Q autocorrelation per ensemble for the super-jackknife blocks).
+
+## Round 2 DONE (2026-11-05): 41/41 ranges, no blocker/abort; pulled; parsed from h5
+Configs 221/502/195/185/350/450 (m0.01..m0.4), all t_max = 6. Q5Li(t_max): mean 1.0/0.2/4.7/5.8/-0.8/-3.5, std
+7.0/9.3/8.3/3.9/6.0/7.1, <|Q - round Q|> 0.046/0.049/0.028/0.024/0.022/0.016. Proxy q vs Q5Li: corr
+-0.990/-0.979/-0.964/-0.541/-0.526/-0.448. tau_int(Q5Li) (Madras-Sokal c=5, longest regular run, m0.01 from traj
+100): 56 / 187 / 318 / 110 / 396 / 502 trajectories (14 / 47 / 16 / 5.5 / 20 / 25 measurements).
