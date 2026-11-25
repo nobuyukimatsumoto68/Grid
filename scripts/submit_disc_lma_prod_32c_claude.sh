@@ -70,6 +70,8 @@ if [ "${TIMING}" = "1" ]; then
     export CONF_MIN=${c0}
     export CONF_MAX=$(( c0 + 1 ))
     export DISC_NGROUPS=4
+    # the wall blocker must not stop a short timing job before its only config (bootstrap x 1.2 > wall otherwise)
+    export DISC_TPT_SECONDS=${DISC_TPT_SECONDS:-300}
     OBSDIR=/p/lustre5/matsumoto5/timing_32c_claude/lma_m${MASS}_nev${NEV}
     echo "TIMING MODE: conf ${c0}, DISC_NGROUPS=4 of 128, no traces written"
 fi
