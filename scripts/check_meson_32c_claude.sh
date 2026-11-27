@@ -18,7 +18,7 @@ LMA=/p/lustre5/matsumoto5/lma_nc4nf1_3264
 echo "===== check_meson_32c $(date) ====="
 
 echo "===== 1. light LMA TIMING (lma32_prod_*) and plain references (disc32_mp_* in ${SCR}) ====="
-for f in ${SCR}/lma32_prod_* ${SCR}/disc32_mp_*; do
+for f in ${SCR}/lma32_prod_* ${SCR}/disc32_mp_* ${SCR}/plainref32_*; do
     [ -f "${f}" ] || continue
     echo "--- ${f##*/}"
     grep -E "knobs:|latdir|conf_min|BuildLowModes wall|using Nuse|Nconv|TIMING|took|--start|--end|ERROR|assert|Abort|hipError|out of memory|CpuPtr|blocker" "${f}"
@@ -68,6 +68,28 @@ for entry in "0 10p865_m0p1000 6 99" "1 10p990_m0p2000 8 100" "2 11p035_m0p3000 
         echo "hit${h} ${tag} (ONLY=${only}): ${done_n}/${ntot} cfgs done, ${pend} links queued, ${need} more links needed (k=${k}), error lines in logs: ${nerr}"
     done
 done
+
+echo "===== 3b. heavy disc: per-config wall from the production logs ('conf N took Xs') + tail of the newest log ====="
+for tag in 10p865_m0p1000 10p990_m0p2000 11p035_m0p3000 11p045_m0p4000; do
+    for suf in "" "_hit1"; do
+        d=${OBS}/obs_nc4nf1_3264_b${tag}${suf}
+        ts=$(cat ${d}/disc32_mp_* 2>/dev/null | sed -n 's/.*conf [0-9]* took \([0-9]*\)s.*/\1/p' | sort -n)
+        nt=$(echo "${ts}" | grep -c .)
+        med=$(echo "${ts}" | awk 'NF{a[++n]=$1} END{if(n) print a[int((n+1)/2)]; else print "-"}')
+        mx=$(echo "${ts}" | tail -1)
+        echo "${tag}${suf}: ${nt} configs timed, median ${med} s, max ${mx} s"
+        lf=$(ls -t ${d}/disc32_mp_* 2>/dev/null | head -1)
+        if [ -n "${lf}" ]; then
+            echo "   newest log ${lf##*/}, last 3 lines:"
+            tail -n 3 ${lf} | sed 's/^/      /'
+        fi
+    done
+done
+d=${OBS}/obs_nc4nf1_3264_b10p800_m0p0100
+lf=$(ls -t ${d}/meson32_loop_* 2>/dev/null | head -1)
+if [ -n "${lf}" ]; then
+    echo "conn m0.01 newest log ${lf##*/}: $(grep -c 'blocker' ${lf}) blocker lines; $(grep -E 'blocker' ${lf} | tail -1)"
+fi
 
 echo "===== 4. LMA output dirs (production not started yet) ====="
 ls -d ${LMA}/* 2>/dev/null
