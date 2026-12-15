@@ -114,7 +114,25 @@ links:
 for i in $(seq 1 32); do env -u DISC_NGROUPS -u CONF_MIN -u CONF_MAX -u CONF_STRIDE -u TIMING NODES=8 MPIGRID=2.2.2.4 DISC_HIT=0 ONLY=0 bash run_disc_mixedprec_32c_tuo_claude.sh; done
 ```
 
-Estimated links per hit (scaled 24c; REPLACE with the measured $T_\mathrm{cfg}$):
+**MEASURED 2026-11-25** (timing32_f3nDvx79GxeB, 8 nodes, conf 20, 4 of 128 groups):
+- m0.4: 75 s, so $T_\mathrm{cfg} \le$ ~2400 s;
+- m0.1: 141 s, so $T_\mathrm{cfg} \le$ ~4500 s;
+- m0.2 / m0.3 interpolated with the 24c ratios: ~3250 s / ~2700 s.
+
+All are ~2x faster than the scaled estimate. Production links per hit, with
+$k = \lfloor 28500/T_\mathrm{cfg} \rfloor$:
+
+| mass | ONLY | $T_\mathrm{cfg}$ | k | links per hit |
+|---|---|---|---|---|
+| m0.1 | 0 | ~4500 s | 6 | 17 (99 cfgs) |
+| m0.2 | 1 | ~3250 s | 8 | 13 |
+| m0.3 | 2 | ~2700 s | 10 | 10 |
+| m0.4 | 3 | ~2400 s | 11 | 10 |
+
+That is 50 links per hit, 100 for 2 hits (8 nodes $\times$ 8 h). Spare links are harmless: done configs are
+skipped and the job exits.
+
+OLD estimate (superseded):
 
 | mass | $T_\mathrm{cfg}$ | k (configs/job) | links (configs) |
 |---|---|---|---|
@@ -157,3 +175,36 @@ planned (user: on light, LMA/configs matter more than hits).
 | light LMA | ~27 jobs $\times$ 32 nodes $\times$ 8 h |
 
 All of them measure every config, the same list as glue.
+
+## 2026-11-27: measured production times, hangs, 4 h decision (user)
+
+**Measured T_cfg** (8 nodes, hit0 / hit1):
+
+| mass | hit0 | hit1 |
+|---|---|---|
+| m0.1 | 5073 s | 4829 s |
+| m0.2 | 3508 s | 3092 s |
+| m0.3 | 3090 s | 2817 s |
+| m0.4 | -- | 2498 s |
+
+**Hangs:** 3 of the 8 chain heads hung until the wall (as 24c), i.e. ~1 hang per 20 job-hours.
+
+**Old hit0 traces** (2026-07-23..08-08, deflated disc binary, same estimator and seed) count as hit0.
+
+**USER: 4 h jobs** (`WALL=240m`), with `DISC_TPT_SECONDS` per mass = 5200 / 3600 / 3300 / 2700 (the blocker otherwise starts
+from 9000 s).
+
+| mass | cfgs per job | hit1 links | extra hit0 links |
+|---|---|---|---|
+| m0.1 | 2 | 48 | 17 |
+| m0.2 | 4 (hit0 3) | 24 | 4 |
+| m0.3 | 4 | 25 | 0 |
+| m0.4 | 5 | 20 | 0 |
+
+Submitted in BATCHES of B links per chain, re-checked with `check_meson_32c_claude.sh` in between.
+Batch command:
+```
+B=10
+for jn in "0 5200" "1 3600" "2 3300" "3 2700"; do set -- ${jn}; for i in $(seq 1 ${B}); do env -u DISC_NGROUPS -u CONF_MIN -u CONF_MAX -u CONF_STRIDE -u TIMING WALL=240m DISC_TPT_SECONDS=$2 NODES=8 MPIGRID=2.2.2.4 DISC_HIT=1 ONLY=$1 bash run_disc_mixedprec_32c_tuo_claude.sh; done; done
+for jn in "0 5200" "1 3600"; do set -- ${jn}; for i in $(seq 1 ${B}); do env -u DISC_NGROUPS -u CONF_MIN -u CONF_MAX -u CONF_STRIDE -u TIMING WALL=240m DISC_TPT_SECONDS=$2 NODES=8 MPIGRID=2.2.2.4 DISC_HIT=0 ONLY=$1 bash run_disc_mixedprec_32c_tuo_claude.sh; done; done
+```
