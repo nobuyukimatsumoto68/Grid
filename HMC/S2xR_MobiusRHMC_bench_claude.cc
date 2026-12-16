@@ -226,6 +226,11 @@ typedef MinimumNorm2<Gimpl,SmearingPolicy,RepresentationPolicy> OmelyanType;
 
 struct QuenchedHMC {
   NonCompactU1S2xRGaugeAction<Gimpl> GaugeAction;
+  // ActionLevel::actions is a reference to the level's own vector (ActionSet.h), and a copy keeps referring
+  // to the original. The level pushed into TheAction must therefore outlive the Integrator: a member declared
+  // before TheAction, as in tests/hmc/Test_hmc_S2xR_NonCompactU1.cc. A constructor-local level dangles
+  // (SCC job 9270454: segfault in Integrator::refresh, the action pointer read back as the vtable address).
+  ActionLevelType Level;
   ActionSetType  TheAction;
   SmearingPolicy Smearing;
   std::unique_ptr<OmelyanType> Integrator;
@@ -233,15 +238,16 @@ struct QuenchedHMC {
   int naccept = 0;
 
   QuenchedHMC(GridBase *VertexGrid,CouplingFields &C,IcosahedralSupport<Gimpl> &Support,int nsteps,RealD tau)
-    : GaugeAction(1.0,&C.TriW,&C.RectW,&Support)
+    : GaugeAction(1.0,&C.TriW,&C.RectW,&Support),
+      Level(1)
   {
-    ActionLevelType Level(1);
+    // ActionLevelType Level(1);
     Level.push_back(&GaugeAction);
     TheAction.push_back(Level);
     IntegratorParameters MD(nsteps,tau);
     Integrator.reset(new OmelyanType(VertexGrid,MD,TheAction,Smearing));
   }
-  // TheAction holds a pointer to GaugeAction: not copyable
+  // TheAction holds a pointer to GaugeAction and refers to Level: not copyable
   QuenchedHMC(const QuenchedHMC &) = delete;
   QuenchedHMC &operator=(const QuenchedHMC &) = delete;
   void Trajectory(Field &A,GridSerialRNG &sRNG,GridParallelRNG &pRNG)
@@ -466,6 +472,9 @@ typedef OneFlavourRationalRatioS2xRPseudoFermionAction<CayleyOperator> FermionAc
 struct RhmcBenchmark {
   NonCompactU1S2xRGaugeAction<Gimpl> GaugeAction;
   std::vector<std::unique_ptr<FermionActionType> > FermionActions;
+  // Levels are members declared before TheAction: ActionLevel::actions refers to the level itself (see QuenchedHMC)
+  ActionLevelType Level1;
+  ActionLevelType Level2;
   ActionSetType  TheAction;
   SmearingPolicy Smearing;
   std::unique_ptr<OmelyanType> Integrator;
@@ -477,7 +486,9 @@ struct RhmcBenchmark {
   int naccept = 0;
 
   RhmcBenchmark(GridBase *VertexGrid,CouplingFields &C,IcosahedralSupport<Gimpl> &Support,MobiusLevel &lev,const BenchParams &P)
-    : GaugeAction(1.0,&C.TriW,&C.RectW,&Support)
+    : GaugeAction(1.0,&C.TriW,&C.RectW,&Support),
+      Level1(1),
+      Level2((P.nsteps_gauge > 1) ? P.nsteps_gauge : 1)
   {
     Params.lo              = P.lo;
     Params.hi              = P.hi;
@@ -496,13 +507,13 @@ struct RhmcBenchmark {
     std::cout << GridLogMessage << "BENCH_REMEZ Nfp "<<P.Nfp<<" degree "<<P.degree<<" lo "<<P.lo<<" hi "<<P.hi
 	      << " sec(all Nfp terms) "<<remezSec<<std::endl;
 
-    ActionLevelType Level1(1);
+    // ActionLevelType Level1(1);
     for(auto &fa : FermionActions) Level1.push_back(fa.get());
     if ( P.nsteps_gauge <= 1 ) {
       Level1.push_back(&GaugeAction);
       TheAction.push_back(Level1);
     } else {
-      ActionLevelType Level2(P.nsteps_gauge);
+      // ActionLevelType Level2(P.nsteps_gauge);
       Level2.push_back(&GaugeAction);
       TheAction.push_back(Level1);
       TheAction.push_back(Level2);
