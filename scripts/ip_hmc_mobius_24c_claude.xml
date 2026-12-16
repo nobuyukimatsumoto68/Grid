@@ -2,8 +2,10 @@
 <!--
   Template for dweofa_mobius_HSDM_v5_gmult_claude (Mobius EOFA HMC, SU(4) Nf=1), 24^3x48
   light-ensemble CONTINUATION (Grid/scripts/hmc_prod24c_impl_plan_claude.md).
-  Physics values = the 32c ip_hmc_mobius_claude.xml (Ls 16, M5 1.5, b 1.5, c 0.5, no smearing).
-  Placeholders @BETA@ @MASS@ @SAVEINT@ @CFGNAME@ are filled by run_prod24c_claude.sh.
+  Physics values = the 32c ip_hmc_mobius_claude.xml (Ls 16, b 1.5, c 0.5, no smearing); M5 PER STREAM
+  (Sungwoo's 24c XMLs: 1.8 for m0.1 b10.865 and m0.4 b11.045, 1.5 for the others; user 2026-12-15).
+  Placeholders @BETA@ @MASS@ @SAVEINT@ @CFGNAME@ @M5@ are filled by run_prod24c_claude.sh / run_hmc_tune24c_claude.sh;
+  MDsteps is overwritten by both drivers.
   StartTrajectory / Trajectories are set at RUNTIME by submit_hmc_prod24c_tuolumne_claude.sh
   (resume from the latest checkpoint in the stream dir). Gauge-level MD multiplier = env
   GAUGE_MULT (passed by the driver), not an XML field.
@@ -39,7 +41,8 @@
     <Mobius>
         <Ls>16</Ls>
         <mass>@MASS@</mass>
-        <M5>1.5</M5>
+        <!-- ORIGINAL: <M5>1.5</M5>  (2026-12-15: per stream; Sungwoo's 24c m0.1 / m0.4 are M5 1.8) -->
+        <M5>@M5@</M5>
         <b>1.5</b>
         <c>0.5</c>
         <StoppingCondition>1e-10</StoppingCondition>

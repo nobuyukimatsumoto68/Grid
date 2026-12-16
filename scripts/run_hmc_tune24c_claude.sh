@@ -68,6 +68,8 @@ if [ ! -x "${APP_BIN}" ]; then
 fi
 
 # stream table: beta, mass, cfgname, seed directory, bootstrap seconds per trajectory (trajL 1, MD16)
+# sea M5 per stream (Sungwoo's 24c XMLs; user 2026-12-15): 1.5 unless the stream sets 1.8 below
+m5=1.5
 case "${STREAM}" in
     m0p0100)
         beta=10.8
@@ -88,6 +90,7 @@ case "${STREAM}" in
         mass=0.1
         betastr=10p865
         tpt=300
+        m5=1.8   # Sungwoo's m0.1 XMLs (2026-12-15); cont configs 4641-4880 (M5 1.5) archived
         seedtop=/p/lustre5/matsumoto5/conf_nc4nf1_2448_cont
         ;;
     m0p3000)
@@ -102,6 +105,7 @@ case "${STREAM}" in
         mass=0.4
         betastr=11p045
         tpt=200
+        m5=1.8   # Sungwoo's m0.4 XMLs (2026-12-15)
         seedtop=/p/lustre5/matsumoto5/conf_nc4nf1_2448
         ;;
     *)
@@ -127,6 +131,11 @@ TPT_BOOT=$(awk -v t=${tpt} -v l=${TRAJL} -v n=${MDSTEPS} 'BEGIN{printf "%d", t *
 
 # settings record (one setting per tune dir)
 rec="BIN=${APP_BIN} MDSTEPS=${MDSTEPS} TRAJL=${TRAJL} GAUGE_MULT=${GAUGE_MULT} SAVEINT=${SAVEINT}"
+# M5 enters the record only when it is not 1.5, so the existing M5 1.5 tune dirs still resume, while an old m0.1 / m0.4
+# tune dir (run at M5 1.5) is REFUSED for M5 1.8 (use a new SETTING name)
+if [ "${m5}" != "1.5" ]; then
+    rec="${rec} M5=${m5}"
+fi
 envs="--env=APP_BIN=${APP_BIN} --env=GAUGE_MULT=${GAUGE_MULT} --env=WALL_SECONDS=${WALL_SECONDS} --env=TPT_BOOT=${TPT_BOOT}"
 for v in HMC_ACTION_TOL HMC_FORCE_TOL MP_MAX_INNER MP_INNER_TOL_ACTION MP_INNER_TOL_FORCE MP_OUTER_NORM_MULT MP_HEATBATH M1_HASEN; do
     if [ -n "${!v:-}" ]; then
@@ -174,6 +183,7 @@ if [ ! -f ${tunedir}/${xml} ]; then
     sed -i "s/@MASS@/${mass}/" ${tunedir}/${xml}
     sed -i "s/@SAVEINT@/${SAVEINT}/" ${tunedir}/${xml}
     sed -i "s/@CFGNAME@/${cfgname}/g" ${tunedir}/${xml}
+    sed -i "s/@M5@/${m5}/" ${tunedir}/${xml}
     sed -i "/<MDsteps>/{s/>[0-9]*</>${MDSTEPS}</}" ${tunedir}/${xml}
     sed -i "/<trajL>/{s/>[0-9.]*</>${TRAJL}</}" ${tunedir}/${xml}
 fi

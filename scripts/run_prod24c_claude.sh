@@ -37,6 +37,9 @@ massstrs=(0p0100 0p0500   0p1000)
 betastrs=(10p800 10p840   10p865)
 saveints=(2      4        20)  # as in Sungwoo's streams (m0.01 every 2 since traj 74; m0.05 every 4; m0.1 every 20)
 ntrajs=(1516     4272     8300) # m0.01/m0.05: 2 x latest at start (758, 2136); m0.1: 4640 + 183 cfgs x 20 (2 x configs)
+# 2026-12-15 (user: M5 per stream, restart the continuation; plan Grid/scripts/hmc_24c_retune_impl_plan_claude.md Sec. 8 Q5):
+m5s=(1.5         1.5      1.8)  # sea M5 = Sungwoo's XMLs (m0.1 b10.865 is M5 1.8; 4641-4880 at 1.5 ARCHIVED)
+mdsteps=(12      10       16)   # 5.2 batch 1 best: m0.01 hbmix 12/10, m0.05 hbmix 10/10; m0.1 at M5 1.8 untuned -> 16
 
 GAUGE_MULT=10                # gauge-level MD multiplier (user decision 2026-10-06)
 # optional env overrides (defaults = production); e.g. a debug-queue test:
@@ -54,7 +57,10 @@ tptenv=""
 if [ -n "${TPT_OVERRIDE}" ]; then
     tptenv="--env=TPT_OVERRIDE=${TPT_OVERRIDE}"
 fi
-APP_BIN=/usr/workspace/lsd/matsumoto5/su4_32c/Grid_sdm_build/src/gauge_gen_Nc4/bin/dweofa_mobius_HSDM_v5_gmult_claude
+# APP_BIN=/usr/workspace/lsd/matsumoto5/su4_32c/Grid_sdm_build/src/gauge_gen_Nc4/bin/dweofa_mobius_HSDM_v5_gmult_claude
+APP_BIN=/usr/workspace/lsd/matsumoto5/su4_32c/Grid_sdm_build/src/gauge_gen_Nc4/bin/dweofa_mobius_HSDM_v6_claude
+# v6 solver setting "hbmix" (5.1 result, adopted): mixed-precision heatbath + action inner tolerance 1e-5
+SOLVER_ENV="--env=MP_HEATBATH=1 --env=MP_INNER_TOL_ACTION=1e-5"
 
 SRCTOP=/p/lustre5/matsumoto5/conf_nc4nf1_2448
 # TOPDIR=/p/lustre5/matsumoto5/conf_nc4nf1_2448_cont
@@ -65,7 +71,7 @@ xml=ip_hmc_mobius_24c_claude.xml
 script=submit_hmc_prod24c_tuolumne_claude.sh
 
 if [ ! -x "${APP_BIN}" ]; then
-    echo "ERROR: binary not found: ${APP_BIN} (run build_dweofa_v5_gmult_claude.sh first)" >&2
+    echo "ERROR: binary not found: ${APP_BIN} (run build_dweofa_v6_claude.sh first)" >&2
     exit 1
 fi
 
@@ -81,6 +87,8 @@ do
     betastr=${betastrs[$j]}
     saveint=${saveints[$j]}
     NTRAJ=${ntrajs[$j]}
+    m5=${m5s[$j]}
+    md=${mdsteps[$j]}
 
     cfgname=conf_nc4nf1_2448_b${betastr}_m${massstr}
     srcdir=${SRCTOP}/${cfgname}
@@ -108,6 +116,8 @@ do
     sed -i "s/@MASS@/${m}/" ${xml}
     sed -i "s/@SAVEINT@/${saveint}/" ${xml}
     sed -i "s/@CFGNAME@/${cfgname}/g" ${xml}
+    sed -i "s/@M5@/${m5}/" ${xml}
+    sed -i "/<MDsteps>/{s/>[0-9]*</>${md}</}" ${xml}
 
     jobname=hmc24_${betastr}_${massstr}
     deps=""
@@ -118,10 +128,18 @@ do
         deps="${deps} --dependency=afterany:$1"
     fi
 
-    echo "submitting ${cfgname} (target ${NTRAJ}, saveInterval ${saveint}, GAUGE_MULT ${GAUGE_MULT}) as ${jobname}${deps:+ (deps:${deps# })}"
+    echo "submitting ${cfgname} (target ${NTRAJ}, saveInterval ${saveint}, M5 ${m5}, MDsteps ${md}, GAUGE_MULT ${GAUGE_MULT}, ${SOLVER_ENV}) as ${jobname}${deps:+ (deps:${deps# })}"
     # flux batch --job-name=${jobname} ${deps} -t ${WALL} --env=NTRAJ_TARGET=${NTRAJ} --env=WALL_SECONDS=${WALL_SECONDS} \
+    # flux batch --job-name=${jobname} ${deps} -q ${QUEUE} -t ${WALL} --env=NTRAJ_TARGET=${NTRAJ} --env=WALL_SECONDS=${WALL_SECONDS} \
+    #      --env=APP_BIN=${APP_BIN} --env=GAUGE_MULT=${GAUGE_MULT} ${tptenv} ${script}
+    if [ "${DRYRUN:-0}" = "1" ]; then
+        echo "DRYRUN: flux batch --job-name=${jobname} ${deps} -q ${QUEUE} -t ${WALL} ... ${SOLVER_ENV} ${script}"
+        grep -E "<M5>|<MDsteps>|<mass>|<gauge_beta>" ${xml}
+        cd ${basedir}
+        continue
+    fi
     flux batch --job-name=${jobname} ${deps} -q ${QUEUE} -t ${WALL} --env=NTRAJ_TARGET=${NTRAJ} --env=WALL_SECONDS=${WALL_SECONDS} \
-         --env=APP_BIN=${APP_BIN} --env=GAUGE_MULT=${GAUGE_MULT} ${tptenv} ${script}
+         --env=APP_BIN=${APP_BIN} --env=GAUGE_MULT=${GAUGE_MULT} ${SOLVER_ENV} ${tptenv} ${script}
 
     cd ${basedir}
 done
