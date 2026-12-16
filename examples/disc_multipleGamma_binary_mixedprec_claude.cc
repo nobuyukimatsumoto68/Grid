@@ -21,18 +21,28 @@
 using namespace std;
 using namespace Grid;
 
+// 2026-12-15 (plan Grid/scripts/meson_m5_per_ensemble_impl_plan_claude.md): valence M5 is a CLI input
+// (--M5, default 1.5 = the old hardcoded value); 24c m0.1/m0.4 have sea M5 = 1.8.
+// void ParseArgs(int argc, char** argv,
+//                double& mass,
+//                double& beta,
+//                std::string& dir,
+//                std::string& obsdir)
 void ParseArgs(int argc, char** argv,
                double& mass,
                double& beta,
                std::string& dir,
-               std::string& obsdir)
+               std::string& obsdir,
+               double& M5)
 {
-  const char* const short_opts = "+:m:b:d:o:";
+  // const char* const short_opts = "+:m:b:d:o:";
+  const char* const short_opts = "+:m:b:d:o:M:";
   const option long_opts[] = {
     {"mass",   required_argument, nullptr, 'm'},
     {"beta",   required_argument, nullptr, 'b'},
     {"dir",    required_argument, nullptr, 'd'},
     {"obsdir", required_argument, nullptr, 'o'},
+    {"M5",     required_argument, nullptr, 'M'},
     {nullptr,  no_argument,       nullptr,  0}
   };
   opterr = 0;
@@ -43,6 +53,7 @@ void ParseArgs(int argc, char** argv,
     case 'b': beta   = std::stod(optarg); break;
     case 'd': dir    = optarg;            break;
     case 'o': obsdir = optarg;            break;
+    case 'M': M5     = std::stod(optarg); break;
     default: break;
     }
   }
@@ -184,7 +195,9 @@ int main (int argc, char ** argv)
   double beta   = 11.08;
   std::string dir    = "/mnt/baracuda_14/grid_claude/16c";
   std::string obsdir = "/mnt/baracuda_14/grid_claude/16c_obs";
-  ParseArgs(argc, argv, mass, beta, dir, obsdir);
+  // ParseArgs(argc, argv, mass, beta, dir, obsdir);
+  double M5_in = 1.5;
+  ParseArgs(argc, argv, mass, beta, dir, obsdir, M5_in);
 
   // ---- second (and further) noise hit: DISC_HIT=N>0 seeds the noise with cfg_path + "_hit<N>"
   // (independent of hit 0) and writes into <obsdir>_hit<N>/ (same file names), so a hit-N run can
@@ -224,7 +237,9 @@ int main (int argc, char ** argv)
 
   std::filesystem::create_directories(obsdir);
 
-  RealD M5=1.5;
+  // RealD M5=1.5;
+  RealD M5=M5_in;
+  std::cout << "# M5 = " << M5 << " (valence; --M5, default 1.5)" << std::endl;
   RealD b=1.5;
   RealD c=0.5;
   std::vector<Complex> boundary = {1,1,1,-1};
