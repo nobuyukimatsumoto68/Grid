@@ -11,6 +11,15 @@
 #   ONLY=3 bash run_disc_hit_mixedprec_tuo_claude.sh     # m0.4 only (index into masses)
 #   DISC_HIT=2 bash run_disc_hit_mixedprec_tuo_claude.sh # a third hit
 # Optional explicit predecessor jobid as $1. Claude does NOT submit -- run this yourself.
+#
+# 2026-12-15 (plan meson_m5_per_ensemble_impl_plan_claude.md, chunk 2): VALENCE M5 PER ENSEMBLE.
+#   24c m0.1 / m0.4 (sea M5 1.8) are measured with --M5 1.8; the base obsdir gets the suffix _M5p1800, so hit N
+#   lands in obs_nc4nf1_2448_<ens>_M5p1800_hit<N> (the binary appends _hit<N>). m0.2/m0.3 unchanged.
+#   Default CONF_MAX for the M5 1.8 ensembles reproduces the user's option (A) hit-1 coverage
+#   (m0.1 traj 1000-4360 = 169 cfgs, m0.4 1000-5820 = 242 cfgs); override with CONF_MAX=... .
+#   DISC_TPT_SECONDS (optional) is passed on as the blocker bootstrap.
+#   e.g.  ONLY=0 WALL=240m bash run_disc_hit_mixedprec_tuo_claude.sh   # m0.1 hit 1, M5 1.8
+#         ONLY=3 WALL=240m bash run_disc_hit_mixedprec_tuo_claude.sh   # m0.4 hit 1, M5 1.8
 
 date; hostname
 basedir=$(pwd)
@@ -32,6 +41,12 @@ masses=(0.1     0.2     0.3     0.4)
 massstrs=(0p1000 0p2000 0p3000 0p4000)
 betas=(10.865   10.99   11.035  11.045)
 betastrs=(10p865 10p990 11p035 11p045)
+# valence M5 = sea M5 (Sungwoo's XMLs, grid_claude/sungwoo_xml_params_claude.txt)
+M5s=(1.8        1.5     1.5     1.8)
+# obsdir/jobname tag per ensemble (approved name _M5p1800; empty = old dir)
+m5tags=("_M5p1800" ""   ""      "_M5p1800")
+# option (A) hit-1 coverage for the M5 1.8 ensembles (exclusive upper bound); empty = binary default (all configs)
+confmaxs=(4361  ""      ""      5821)
 
 if [ "${DISC_HIT}" -lt 1 ]; then
     echo "ERROR: DISC_HIT must be >= 1 (hit 0 = run_disc_mixedprec_tuo_claude.sh)" >&2
@@ -48,16 +63,21 @@ for((j=0;j<$jmax;j++)); do
     massstr=${massstrs[$j]}
     beta=${betas[$j]}
     betastr=${betastrs[$j]}
+    M5=${M5s[$j]}
+    m5tag=${m5tags[$j]}
+    confmax=${CONF_MAX:-${confmaxs[$j]}}
     cfgfilename="conf_nc4nf1_2448_b${betastr}_m${massstr}"
     latdir="/p/lustre5/matsumoto5/conf_nc4nf1_2448/${cfgfilename}"
-    obsdir="/p/lustre5/matsumoto5/obs_nc4nf1_2448/obs_nc4nf1_2448_b${betastr}_m${massstr}"
+    # obsdir="/p/lustre5/matsumoto5/obs_nc4nf1_2448/obs_nc4nf1_2448_b${betastr}_m${massstr}"
+    obsdir="/p/lustre5/matsumoto5/obs_nc4nf1_2448/obs_nc4nf1_2448_b${betastr}_m${massstr}${m5tag}"
 
     # job logs go into the hit-N dir (the binary writes its traces there too)
     rundir=${obsdir}_hit${DISC_HIT}
     mkdir -p ${rundir}
     cp ${script} ${rundir}
     cd ${rundir}
-    jobname="discmp_hit${DISC_HIT}_${betastr}_${massstr}"
+    # jobname="discmp_hit${DISC_HIT}_${betastr}_${massstr}"
+    jobname="discmp_hit${DISC_HIT}_${betastr}_${massstr}${m5tag}"
     deps=""
     for id in $(flux jobs --filter=pending,running --no-header --format="{id.dec} {name}" 2>/dev/null | awk -v n="$jobname" '$2==n{print $1}'); do
         deps="${deps} --dependency=afterany:${id}"
@@ -66,9 +86,21 @@ for((j=0;j<$jmax;j++)); do
         deps="${deps} --dependency=afterany:$1"
     fi
 
-    echo "submitting ${cfgfilename} hit ${DISC_HIT} as ${jobname}${deps:+ (deps:${deps# })}"
+    extra=""
+    if [ -n "${confmax}" ]; then
+        extra="${extra} --env=CONF_MAX=${confmax}"
+    fi
+    if [ -n "${DISC_TPT_SECONDS:-}" ]; then
+        extra="${extra} --env=DISC_TPT_SECONDS=${DISC_TPT_SECONDS}"
+    fi
+
+    # echo "submitting ${cfgfilename} hit ${DISC_HIT} as ${jobname}${deps:+ (deps:${deps# })}"
+    echo "submitting ${cfgfilename} hit ${DISC_HIT} M5=${M5} CONF_MAX=${confmax:-all} -> ${rundir} as ${jobname}${deps:+ (deps:${deps# })}"
     # flux batch --job-name=${jobname} ${deps} \
+    # flux batch --job-name=${jobname} ${deps} ${walltime} \
+    #     --env=builddir=$builddir --env=mass=$mass --env=beta=$beta \
+    #     --env=latdir=$latdir --env=obsdir=$obsdir --env=DISC_HIT=${DISC_HIT} $script
     flux batch --job-name=${jobname} ${deps} ${walltime} \
-        --env=builddir=$builddir --env=mass=$mass --env=beta=$beta \
+        --env=builddir=$builddir --env=mass=$mass --env=beta=$beta --env=M5=${M5} ${extra} \
         --env=latdir=$latdir --env=obsdir=$obsdir --env=DISC_HIT=${DISC_HIT} $script
 done

@@ -9,6 +9,15 @@
 # Output h5 land next to the disc traces in obs_nc4nf1_2448_b<betastr>_m<massstr>/.
 # Configs whose output already exists are skipped, so re-running resumes.
 # To run a subset, comment out array entries (keep mass/beta indices aligned).
+#
+# 2026-12-15 (plan meson_m5_per_ensemble_impl_plan_claude.md, chunk 2): VALENCE M5 PER ENSEMBLE.
+#   24c m0.4 (b11p045) / m0.1 (b10p865) have sea M5 = 1.8 -> --M5 1.8, h5 into NEW obsdirs
+#   obs_nc4nf1_2448_<ens>_M5p1800 (next to the M5 1.8 disc traces); m0.2/m0.3 unchanged.
+#   ONLY=<index> picks one ensemble (0 = m0.4, 1 = m0.3, 2 = m0.2, 3 = m0.1). The binary loops every config in
+#   latdir (m0.1: Sungwoo's stream ends at lat.4640; configs of the M5 1.8 HMC restart that appear later are
+#   the same sea action and are measured too).
+#   e.g.  ONLY=0 bash run_meson_momproj_tuo_claude.sh   # m0.4 conn, M5 1.8
+#         ONLY=3 bash run_meson_momproj_tuo_claude.sh   # m0.1 conn, M5 1.8
 
 date; hostname
 
@@ -21,7 +30,11 @@ make -C /usr/workspace/lsd/matsumoto5/su4_32c/Grid_sdm_build/src/gauge_gen_Nc4 -
 BIN=/usr/workspace/lsd/matsumoto5/su4_32c/Grid_sdm_build/src/gauge_gen_Nc4/baryons_0000_dirac_claude
 
 # Domain-wall height (fixed for this ensemble set).
-M5=1.5
+# M5=1.5
+# 2026-12-15: per ensemble (index-aligned with masses below); valence M5 = sea M5
+M5s=(1.8        1.5     1.5     1.8)
+m5tags=("_M5p1800" ""   ""      "_M5p1800")
+ONLY=${ONLY:-}
 
 # Ensembles to process (index-aligned arrays).
 masses=(0.4     0.3     0.2     0.1)
@@ -34,15 +47,21 @@ script=submit_meson_momproj_loop_claude.sh         # binary internal --dir loop 
 jmax=${#masses[@]}
 for((j=0;j<$jmax;j++))
 do
+    if [ -n "${ONLY}" ] && [ "${ONLY}" != "${j}" ]; then
+        continue
+    fi
     cd ${basedir}
 
     mass=${masses[$j]}
+    M5=${M5s[$j]}
+    m5tag=${m5tags[$j]}
     massstr=${massstrs[$j]}
     betastr=${betastrs[$j]}
 
     cfgfilename="conf_nc4nf1_2448_b${betastr}_m${massstr}"
     latdir="/p/lustre5/matsumoto5/conf_nc4nf1_2448/${cfgfilename}"
-    obsdir="/p/lustre5/matsumoto5/obs_nc4nf1_2448/obs_nc4nf1_2448_b${betastr}_m${massstr}"
+    # obsdir="/p/lustre5/matsumoto5/obs_nc4nf1_2448/obs_nc4nf1_2448_b${betastr}_m${massstr}"
+    obsdir="/p/lustre5/matsumoto5/obs_nc4nf1_2448/obs_nc4nf1_2448_b${betastr}_m${massstr}${m5tag}"
 
     rundir=$obsdir
     mkdir -p ${rundir}
@@ -50,7 +69,8 @@ do
     cd ${rundir}
 
     # Per-ensemble job name so resubmissions can find their predecessor.
-    jobname="conn_${betastr}_${massstr}"
+    # jobname="conn_${betastr}_${massstr}"
+    jobname="conn_${betastr}_${massstr}${m5tag}"
 
     # Auto-chain: depend (afterany) on any ACTIVE (pending/running) job of the
     # same name, so a re-run queues BEHIND a still-running job for this ensemble
@@ -65,6 +85,7 @@ do
         deps="${deps} --dependency=afterany:$1"
     fi
 
-    echo "submitting ${cfgfilename} as ${jobname}${deps:+ (deps:${deps# })}"
+    # echo "submitting ${cfgfilename} as ${jobname}${deps:+ (deps:${deps# })}"
+    echo "submitting ${cfgfilename} M5=${M5} -> ${obsdir} as ${jobname}${deps:+ (deps:${deps# })}"
     flux batch --job-name=${jobname} ${deps} --env=BIN=$BIN --env=M5=$M5 --env=mass=$mass --env=cfgfilename=$cfgfilename --env=latdir=$latdir --env=obsdir=$obsdir $script
 done

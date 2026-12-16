@@ -28,7 +28,10 @@ APP="${builddir}/examples/disc_multipleGamma_binary_mixedprec_claude"
 export INNER_TOL=1e-4    # mixed-prec inner single-CG tol (outer stays 1e-8)
 
 OPTIONS="--decomposition --comms-concurrent --comms-overlap --debug-mem --shm 2048 --shm-mpi 1"
-APPPARAMS="--mass ${mass} --beta ${beta} --dir ${latdir} --obsdir ${obsdir}"
+# APPPARAMS="--mass ${mass} --beta ${beta} --dir ${latdir} --obsdir ${obsdir}"
+# 2026-12-15: valence M5 per ensemble (env M5, default 1.5; 24c m0.1/m0.4 = 1.8), plan meson_m5_per_ensemble_impl_plan_claude.md
+APPPARAMS="--mass ${mass} --beta ${beta} --dir ${latdir} --obsdir ${obsdir} --M5 ${M5:-1.5}"
+echo "valence M5 = ${M5:-1.5}  CONF_MIN=${CONF_MIN:-} CONF_MAX=${CONF_MAX:-} DISC_HIT=${DISC_HIT:-0}"
 PARAMS=" --grid ${Lattice} --mpi ${MpiGrid} --threads 8 --accelerator-threads 8 ${OPTIONS}"
 
 echo "--start " $(date) $(date +%s)
