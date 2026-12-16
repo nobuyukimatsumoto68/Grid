@@ -41,8 +41,16 @@ PARAMS=" --grid ${Lattice} --mpi ${MpiGrid} --threads 8 --accelerator-threads 8 
 mkdir -p ${obsdir}
 
 # last 20 saved configs in latdir (highest indices)
-CLIST=$(ls ${latdir}/${cfgfilename}_lat.* 2>/dev/null | sed "s|.*_lat\.||" | sort -n | tail -n 20)
-echo "configs (last 20): ${CLIST}"
+# CLIST=$(ls ${latdir}/${cfgfilename}_lat.* 2>/dev/null | sed "s|.*_lat\.||" | sort -n | tail -n 20)
+# echo "configs (last 20): ${CLIST}"
+# 2026-12-16: explicit config list from the driver (--env=CLIST, 20 evenly spaced); fallback = the old "last 20"
+if [ -z "${CLIST:-}" ]; then
+    CLIST=$(ls ${latdir}/${cfgfilename}_lat.* 2>/dev/null | sed "s|.*_lat\.||" | sort -n | tail -n 20)
+    echo "configs (last 20, no CLIST given): ${CLIST}"
+else
+    echo "configs (CLIST from the driver): ${CLIST}"
+fi
+echo "M5=${M5} mass=${mass} obsdir=${obsdir}"
 
 for conf in ${CLIST}; do
     cfg=${latdir}/${cfgfilename}_lat.${conf}

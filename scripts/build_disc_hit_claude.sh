@@ -30,6 +30,14 @@ source "${ROOT}/env.sh"
       ok=0
     fi
   done
+  # 2026-12-15 (meson_m5_per_ensemble_impl_plan_claude.md): the mixedprec binary must carry the --M5 option;
+  # a stale binary (make skipped / old source) lacks the "valence; --M5" log string.
+  if grep -q "valence; --M5" "${BUILD}/examples/disc_multipleGamma_binary_mixedprec_claude"; then
+    echo "OK   disc_multipleGamma_binary_mixedprec_claude has --M5"
+  else
+    echo "BAD  disc_multipleGamma_binary_mixedprec_claude has NO --M5 (stale binary? git pull + rebuild)"
+    ok=0
+  fi
   [ "${ok}" -eq 1 ] && echo "BUILD OK" || echo "BUILD INCOMPLETE"
   echo "############ end $(date) ############"
 } 2>&1 | tee "${LOG}"
