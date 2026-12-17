@@ -15,6 +15,9 @@
       Omelyan integrator   : I. P. Omelyan, I. M. Mryglod, R. Folk, Comput. Phys. Commun. 151 (2003) 272
       residual mass        : T. Blum et al. (RBC), hep-lat/0007038
       S2 x R discretisation: arXiv:2510.03085
+      mass preconditioning : M. Hasenbusch, hep-lat/0107019; M. Hasenbusch and K. Jansen, hep-lat/0211042
+                             (chain operators only so far; plan HMC/S2xR_MobiusRHMC_bench_hasenbusch_impl_plan_claude.md)
+      lambda_min           : inverse iteration with Rayleigh quotient (Golub and Van Loan, Matrix Computations, ch. 7-8)
 
     Modes:
       --mode setup : (C1) parameters, coupling file, grids, memory, exact byte counts, and the time of
@@ -27,6 +30,13 @@
                      Nf' one flavour RHMC terms + gauge (nested with --nsteps-gauge n > 1): --nwarm forced-accept
                      and --ntraj timed Metropolis trajectories (BENCH_TRAJ / BENCH_ACTION / BENCH_SUMMARY), then m_res
                      and propagator timing on the last configuration. Uses the first Ls of --Ls-list.
+      --mode spectrum : (H2c) setup, quenched configurations as in mres, and for every Ls and every operator of the
+                     Hasenbusch chain D(mass), D(h_1), ..., D(h_n), D(1) (--hb-masses h_1,...,h_n; empty = D(mass), D(1)):
+                     lambda_max (PowerMethod) and lambda_min (inverse iteration) of Ddag D per configuration, the extremes
+                     over configurations, and per chain factor a suggested Remez range lo = 0.5 min lambda_min,
+                     hi = 1.25 max lambda_max over its numerator and denominator.
+      Quench thermalisation (mres, rhmc, spectrum): --nquench-force forced-accept trajectories from the cold start,
+                     then --nquench Metropolis ones; acceptance reported in blocks of 10 (BENCH_QUENCH_BLOCK).
 
     Usage:
       S2xR_MobiusRHMC_bench_claude --grid L.L.Nt.10 --mpi 1.1.a.b --coeff f.h5 [--mode setup|mres]
@@ -36,6 +46,15 @@
           rhmc: [--Nfp 1] [--nsteps 12] [--nsteps-gauge 1] [--nwarm 2] [--ntraj 3] [--degree 14] [--lo 1e-3] [--hi 500]
                 [--tol 1e-10 (action)] [--mdtol 1e-8] [--boundsfreq 20 (0 = off; the check ABORTS if the
                  Remez x^-1/2 error > 100 tol, likely for massless at small --lo and degree 14)]
+          [--nquench-force 0] [--hb-masses 0.04,0.25,0.4,0.7] [--nsteps-hb 1]
+          [--hb-lo l0,...,ln] [--hb-hi h0,...,hn] [--hb-degree d0,...,dn] (one per Hasenbusch factor)
+          [--md-degree d] [--hb-md-degree d0,...,dn] (MD force Remez degree, global / per factor; 0 = action degree)
+          rhmc: [--integrator fg|omelyan (default fg: Grid ForceGradient; the quench always uses Omelyan)]
+          spectrum: [--spec-cgtol 1e-6] [--spec-maxit 50] [--spec-rtol 1e-3]
+          rhmc: [--spec-every n (0 = off): chain spectra on the evolving configuration every n timed trajectories,
+                 with BENCH_SPECTRUM_WARN when an operator leaves the Remez window of a factor that uses it]
+                [--reverse-test n (0 = off): after the warm-up, n times: fresh momenta, integrate forward, flip P,
+                 integrate back, flip P (BENCH_REVERSE: forward dH, H_back - H0, relative change of A and P)]
 
     m_res (T. Blum et al., hep-lat/0007038; port of Grid CayleyFermion5D::ContractJ5q):
       psi = M^-1 ImportPhysicalSource(eta), eta = point source, spin column alpha
@@ -102,6 +121,30 @@ struct BenchParams {
   RealD mdtol        = 1.0e-8;
   int   maxiter      = 50000;
   int   boundsfreq   = 20;     // every n-th action evaluation: GRID_ASSERTs |approx error| < 100 tol; 0 = off
+  // Quench thermalisation: forced-accept trajectories from the cold start before the Metropolis ones
+  int   nquench_force = 0;
+  // Hasenbusch wall masses h_1 < ... < h_n in (mass,1); empty = no splitting (plan H1)
+  std::vector<RealD> hbMasses;
+  // Hasenbusch layout and per-factor Remez (plan H2, H2c): factor k = D(h_{k+1}) / D(h_k), k = 0..n.
+  // nsteps_hb > 1 puts factors 1..n on their own level with that many steps per outer step.
+  // hbLo / hbHi / hbDegree: one entry per factor (n+1); empty = the global --lo / --hi / --degree.
+  int   nsteps_hb = 1;
+  // RHMC integrator (plan H2d): fg = Grid ForceGradient (default, as in RBC production), omelyan = MinimumNorm2
+  std::string integrator = "fg";
+  std::vector<RealD> hbLo;
+  std::vector<RealD> hbHi;
+  std::vector<int>   hbDegree;
+  // MD (force) Remez degree (plan H4): global and per factor; 0 / empty = the action degree of that factor
+  int   md_degree = 0;
+  std::vector<int>   hbMdDegree;
+  // --mode spectrum (plan H2c): inverse iteration for lambda_min
+  RealD spec_cgtol = 1.0e-6;
+  int   spec_maxit = 50;
+  RealD spec_rtol  = 1.0e-3;
+  // rhmc: measure the chain spectra on the evolving configuration every n timed trajectories (0 = off)
+  int   spec_every = 0;
+  // rhmc: number of reversibility tests after the warm-up (0 = off); they do not change the configuration
+  int   reverse_test = 0;
 
   void Parse(int argc,char **argv)
   {
@@ -122,8 +165,69 @@ struct BenchParams {
     getI("--nquench",nquench);   getI("--nwarm",nwarm);   getI("--ntraj",ntraj);
     getI("--degree",degree);   getR("--lo",lo);   getR("--hi",hi);
     getR("--tol",tol);   getR("--mdtol",mdtol);   getI("--maxiter",maxiter);   getI("--boundsfreq",boundsfreq);
+    getI("--nquench-force",nquench_force);
+    if ( has("--hb-masses") ) {
+      std::vector<std::string> hs;
+      GridCmdOptionCSL(str("--hb-masses"),hs);
+      for(auto &h : hs){
+	hbMasses.push_back(std::stod(h));
+      }
+    }
+    getI("--nsteps-hb",nsteps_hb);
+    if ( has("--integrator") ) integrator = str("--integrator");
+    GRID_ASSERT((integrator=="fg")||(integrator=="omelyan"));
+    if ( has("--hb-lo") ) {
+      std::vector<std::string> s;
+      GridCmdOptionCSL(str("--hb-lo"),s);
+      for(auto &x : s){
+	hbLo.push_back(std::stod(x));
+      }
+    }
+    if ( has("--hb-hi") ) {
+      std::vector<std::string> s;
+      GridCmdOptionCSL(str("--hb-hi"),s);
+      for(auto &x : s){
+	hbHi.push_back(std::stod(x));
+      }
+    }
+    if ( has("--hb-degree") ) {
+      std::vector<std::string> s;
+      GridCmdOptionCSL(str("--hb-degree"),s);
+      for(auto &x : s){
+	hbDegree.push_back(std::stoi(x));
+      }
+    }
+    getI("--md-degree",md_degree);
+    if ( has("--hb-md-degree") ) {
+      std::vector<std::string> s;
+      GridCmdOptionCSL(str("--hb-md-degree"),s);
+      for(auto &x : s){
+	hbMdDegree.push_back(std::stoi(x));
+      }
+    }
+    getR("--spec-cgtol",spec_cgtol);
+    getI("--spec-maxit",spec_maxit);
+    getR("--spec-rtol",spec_rtol);
+    getI("--spec-every",spec_every);
+    getI("--reverse-test",reverse_test);
     GRID_ASSERT(LsList.size()>0);
-    GRID_ASSERT((mode=="setup")||(mode=="mres")||(mode=="rhmc"));
+    // GRID_ASSERT((mode=="setup")||(mode=="mres")||(mode=="rhmc"));
+    GRID_ASSERT((mode=="setup")||(mode=="mres")||(mode=="rhmc")||(mode=="spectrum"));
+    // Hasenbusch masses strictly increasing inside (mass,1)
+    RealD below = mass;
+    for(auto h : hbMasses){
+      GRID_ASSERT(h>below);
+      GRID_ASSERT(h<1.0);
+      below = h;
+    }
+    // Per-factor Remez lists: one entry per factor, or empty
+    size_t nfactor = hbMasses.size()+1;
+    GRID_ASSERT((hbLo.size()==0)||(hbLo.size()==nfactor));
+    GRID_ASSERT((hbHi.size()==0)||(hbHi.size()==nfactor));
+    GRID_ASSERT((hbDegree.size()==0)||(hbDegree.size()==nfactor));
+    GRID_ASSERT((hbMdDegree.size()==0)||(hbMdDegree.size()==nfactor));
+    GRID_ASSERT(md_degree>=0);
+    GRID_ASSERT(nsteps_hb>=1);
   }
   void Log(void) const
   {
@@ -136,6 +240,17 @@ struct BenchParams {
     std::cout << GridLogMessage << "BENCH_PARAM Nfp "<<Nfp<<" tau "<<tau<<" nsteps "<<nsteps<<" nsteps_gauge "<<nsteps_gauge
 	      << " nquench "<<nquench<<" nwarm "<<nwarm<<" ntraj "<<ntraj
 	      << " degree "<<degree<<" lo "<<lo<<" hi "<<hi<<" tol "<<tol<<" mdtol "<<mdtol<<" maxiter "<<maxiter<<" boundsfreq "<<boundsfreq<<std::endl;
+    std::cout << GridLogMessage << "BENCH_PARAM nquench_force "<<nquench_force<<" hb-masses";
+    for(auto h : hbMasses) std::cout << " "<<h;
+    std::cout << " integrator "<<integrator<<" nsteps_hb "<<nsteps_hb<<" hb-lo";
+    for(auto x : hbLo) std::cout << " "<<x;
+    std::cout << " hb-hi";
+    for(auto x : hbHi) std::cout << " "<<x;
+    std::cout << " hb-degree";
+    for(auto x : hbDegree) std::cout << " "<<x;
+    std::cout << " md-degree "<<md_degree<<" hb-md-degree";
+    for(auto x : hbMdDegree) std::cout << " "<<x;
+    std::cout << " spec_cgtol "<<spec_cgtol<<" spec_maxit "<<spec_maxit<<" spec_rtol "<<spec_rtol<<" spec_every "<<spec_every<<" reverse_test "<<reverse_test<<std::endl;
   }
 };
 
@@ -179,6 +294,9 @@ struct MobiusLevel {
   GridCartesianCrossIcosahedron Grid5;
   CayleyOperator Ddwf;
   CayleyOperator Dpv;
+  // Hasenbusch chain (plan H1): D(h_k) for --hb-masses, same Dw and Grid5. chainMass = {mass, h_1, ..., h_n, 1}
+  std::vector<std::unique_ptr<CayleyOperator> > Dhb;
+  std::vector<RealD> chainMass;
 
   static Coordinate Latt5(int Ls,const Coordinate &l) { return Coordinate({Ls,l[0],l[1],l[2],l[3]}); }
   static Coordinate Simd5(void)                       { return Coordinate({1,1,1,vComplex::Nsimd(),1}); }
@@ -190,6 +308,25 @@ struct MobiusLevel {
       Ddwf(&Dw,&Grid5,P.b,P.c,P.mass),
       Dpv (&Dw,&Grid5,P.b,P.c,1.0)
   {
+    chainMass.push_back(P.mass);
+    for(auto h : P.hbMasses){
+      Dhb.emplace_back(new CayleyOperator(&Dw,&Grid5,P.b,P.c,h));
+      chainMass.push_back(h);
+    }
+    chainMass.push_back(1.0);
+  }
+  // Chain operator k = 0 .. ChainSize()-1: D(mass), D(h_1), ..., D(h_n), D(1)
+  int ChainSize(void) const { return (int)chainMass.size(); }
+  CayleyOperator &ChainOp(int k)
+  {
+    GRID_ASSERT((k>=0)&&(k<ChainSize()));
+    if ( k==0 ) {
+      return Ddwf;
+    }
+    if ( k==ChainSize()-1 ) {
+      return Dpv;
+    }
+    return *Dhb[k-1];
   }
   MobiusLevel(const MobiusLevel &) = delete;
   MobiusLevel &operator=(const MobiusLevel &) = delete;
@@ -223,6 +360,10 @@ typedef NoSmearing<Gimpl>                                       SmearingPolicy;
 typedef ActionSet<Field,RepresentationPolicy>                   ActionSetType;
 typedef ActionLevel<Field,RepresentationPolicy>                 ActionLevelType;
 typedef MinimumNorm2<Gimpl,SmearingPolicy,RepresentationPolicy> OmelyanType;
+// Force-gradient integrator (plan H2d; A. D. Kennedy, M. A. Clark, P. J. Silva arXiv:0910.2950; M. A. Clark, B. Joo,
+// A. D. Kennedy, P. J. Silva arXiv:1108.1828; RBC: H. Yin, R. D. Mawhinney arXiv:1111.5059), Grid's native ForceGradient
+typedef ForceGradient<Gimpl,SmearingPolicy,RepresentationPolicy> ForceGradientType;
+typedef Grid::Integrator<Gimpl,SmearingPolicy,RepresentationPolicy> IntegratorBaseType;
 
 struct QuenchedHMC {
   NonCompactU1S2xRGaugeAction<Gimpl> GaugeAction;
@@ -250,7 +391,12 @@ struct QuenchedHMC {
   // TheAction holds a pointer to GaugeAction and refers to Level: not copyable
   QuenchedHMC(const QuenchedHMC &) = delete;
   QuenchedHMC &operator=(const QuenchedHMC &) = delete;
-  void Trajectory(Field &A,GridSerialRNG &sRNG,GridParallelRNG &pRNG)
+  // Metropolis decisions in order (forced trajectories excluded), for the acceptance in blocks
+  std::vector<int> acceptLog;
+  int nforce = 0;
+
+  // metropolis = false: forced accept (thermalisation from the cold start); not counted in the acceptance
+  void Trajectory(Field &A,GridSerialRNG &sRNG,GridParallelRNG &pRNG,bool metropolis = true)
   {
     Field Anew(A.Grid());
     Anew = A;
@@ -263,15 +409,105 @@ struct QuenchedHMC {
     RealD rn;
     random(sRNG,rn);
     bool accept = (dH<0.0) || (rn < exp(-dH));
+    if ( !metropolis ) {
+      A = Anew;
+      nforce++;
+      std::cout << GridLogMessage << "BENCH_QUENCH forced "<<nforce<<" dH "<<dH<<" sec "<<(usecond()-t0)/1.0e6<<std::endl;
+      return;
+    }
     if ( accept ) {
       A = Anew;
       naccept++;
     }
     ntraj++;
+    acceptLog.push_back(accept ? 1 : 0);
     std::cout << GridLogMessage << "BENCH_QUENCH traj "<<ntraj<<" dH "<<dH<<(accept ? " accepted" : " rejected")
 	      << " sec "<<(usecond()-t0)/1.0e6<<" acc_rate "<<(RealD)naccept/ntraj<<std::endl;
   }
+  // Acceptance of the Metropolis trajectories in blocks (the cumulative rate hides a slow warm-up)
+  void ReportBlocks(int block) const
+  {
+    for(size_t first=0;first<acceptLog.size();first+=block){
+      size_t last = std::min(first+block,acceptLog.size());
+      int nacc = 0;
+      for(size_t i=first;i<last;i++){
+	nacc += acceptLog[i];
+      }
+      std::cout << GridLogMessage << "BENCH_QUENCH_BLOCK traj "<<first+1<<".."<<last<<" acc "<<nacc<<"/"<<last-first<<std::endl;
+    }
+  }
 };
+
+// Quench thermalisation: --nquench-force forced-accept trajectories, then --nquench Metropolis ones
+static void Thermalise(QuenchedHMC &Quench,Field &A,GridSerialRNG &sRNG,GridParallelRNG &pRNG,const BenchParams &P)
+{
+  for(int traj=0;traj<P.nquench_force;traj++){
+    Quench.Trajectory(A,sRNG,pRNG,false);
+  }
+  for(int traj=0;traj<P.nquench;traj++){
+    Quench.Trajectory(A,sRNG,pRNG,true);
+  }
+  Quench.ReportBlocks(10);
+}
+
+////////////////////////////////////////////////////////////////////////////////////////
+// Spectral range of Ddag D for one chain operator (--mode spectrum, plan H2c)
+//   lambda_max : Grid PowerMethod
+//   lambda_min : inverse iteration v <- (Ddag D)^-1 v / |.|, CG to --spec-cgtol, Rayleigh quotient
+//                v^dag Ddag D v, stopped when it changes by less than --spec-rtol (relative).
+//                The Rayleigh quotient approaches lambda_min from above: the Remez lo needs a margin.
+//   (inverse iteration and Rayleigh quotient: Golub and Van Loan, Matrix Computations, ch. 7-8)
+////////////////////////////////////////////////////////////////////////////////////////
+struct SpectrumResult {
+  RealD lmin;
+  RealD lmax;
+  int   nit;
+  int   cgIters;
+  RealD lastChange;
+  RealD sec;
+};
+
+static SpectrumResult MeasureSpectrum(CayleyOperator &D,GridBase *Grid5,GridBase *VertexGrid,GridParallelRNG &pRNG,const BenchParams &P)
+{
+  SpectrumResult r;
+  RealD t0 = usecond();
+  S2xRMdagMOperator<CayleyOperator> DdagD(&D);
+
+  FermionField x(Grid5);
+  S2xRGaussianPseudoFermion(pRNG,VertexGrid,x);
+  PowerMethod<FermionField> Power;
+  r.lmax = Power(DdagD,x);
+
+  ConjugateGradient<FermionField> CG(P.spec_cgtol,P.maxiter,false);
+  FermionField v(Grid5);
+  FermionField w(Grid5);
+  FermionField Av(Grid5);
+  S2xRGaussianPseudoFermion(pRNG,VertexGrid,v);
+  v = v*(1.0/std::sqrt(norm2(v)));
+  r.lmin       = 0.0;
+  r.nit        = 0;
+  r.cgIters    = 0;
+  r.lastChange = 1.0;
+  RealD previous = 0.0;
+  for(int it=0;it<P.spec_maxit;it++){
+    w = Zero();
+    CG(DdagD,v,w);
+    r.cgIters += CG.IterationsToComplete;
+    v = w*(1.0/std::sqrt(norm2(w)));
+    DdagD.HermOp(v,Av);
+    r.lmin = real(innerProduct(v,Av));
+    r.nit  = it+1;
+    if ( it>0 ) {
+      r.lastChange = std::fabs(r.lmin-previous)/r.lmin;
+      if ( r.lastChange < P.spec_rtol ) {
+	break;
+      }
+    }
+    previous = r.lmin;
+  }
+  r.sec = (usecond()-t0)/1.0e6;
+  return r;
+}
 
 ////////////////////////////////////////////////////////////////////////////////////////
 // Time-slice sums of a site density, poles included. LatticeCoordinate fills the pole sites with their
@@ -469,15 +705,96 @@ struct MresAccumulator {
 ////////////////////////////////////////////////////////////////////////////////////////
 typedef OneFlavourRationalRatioS2xRPseudoFermionAction<CayleyOperator> FermionActionType;
 
+// Remez parameters of Hasenbusch factor k (plan H2c): per-factor lists if given, else the global values
+static OneFlavourRationalParams FactorParams(const BenchParams &P,int k)
+{
+  OneFlavourRationalParams p;
+  p.lo              = (P.hbLo.size()>0)     ? P.hbLo[k]     : P.lo;
+  p.hi              = (P.hbHi.size()>0)     ? P.hbHi[k]     : P.hi;
+  p.degree          = (P.hbDegree.size()>0) ? P.hbDegree[k] : P.degree;
+  p.MaxIter         = P.maxiter;
+  p.tolerance       = P.tol;
+  p.mdtolerance     = P.mdtol;
+  p.precision       = 64;
+  p.BoundsCheckFreq = P.boundsfreq;   // Bounds.h GRID_ASSERTs the x^-1/2 approximation to 100*tol
+  return p;
+}
+
+// MD (force) Remez degree of factor k (plan H4): per-factor list, else the global --md-degree; 0 = the action degree
+static int FactorMdDegree(const BenchParams &P,int k)
+{
+  int d = (P.hbMdDegree.size()>0) ? P.hbMdDegree[k] : P.md_degree;
+  if ( d<=0 ) {
+    d = FactorParams(P,k).degree;
+  }
+  return d;
+}
+
+// One pseudofermion term: Hasenbusch factor k of flavour f, num D(h_{k+1}) over den D(h_k), on integrator level
+struct FactorInfo {
+  int   flavour;
+  int   k;
+  RealD numMass;
+  RealD denMass;
+  int   level;
+  OneFlavourRationalParams params;
+  int   mddegree;
+};
+
+////////////////////////////////////////////////////////////////////////////////////////
+// Spectrum monitor on the evolving RHMC configuration (--spec-every, plan H2c): lambda_min / lambda_max of every
+// chain operator, checked against the Remez window [lo_k, hi_k] of each factor k that uses it (operator k is the
+// denominator of factor k and the numerator of factor k-1). The approximation is only valid inside the window;
+// Grid's bounds check aborts when it is violated badly, this warns as soon as an extreme value leaves it.
+////////////////////////////////////////////////////////////////////////////////////////
+static void MonitorSpectrum(MobiusLevel &lev,GridBase *VertexGrid,GridParallelRNG &pRNG,const BenchParams &P,int traj)
+{
+  const int nfactor = lev.ChainSize()-1;
+  for(int k=0;k<lev.ChainSize();k++){
+    SpectrumResult r = MeasureSpectrum(lev.ChainOp(k),&lev.Grid5,VertexGrid,pRNG,P);
+    std::cout << GridLogMessage << "BENCH_SPECTRUM_RHMC traj "<<traj<<" op "<<k<<" mass "<<lev.chainMass[k]
+	      << " lmin "<<r.lmin<<" lmax "<<r.lmax<<" inv_iters "<<r.nit<<" cg_iters "<<r.cgIters
+	      << " last_rel_change "<<r.lastChange<<" sec "<<r.sec<<std::endl;
+    // factors using operator k: k-1 (numerator) and k (denominator)
+    for(int f=k-1;f<=k;f++){
+      if ( (f<0) || (f>=nfactor) ) {
+	continue;
+      }
+      OneFlavourRationalParams p = FactorParams(P,f);
+      if ( r.lmin < p.lo ) {
+	std::cout << GridLogMessage << "BENCH_SPECTRUM_WARN traj "<<traj<<" op "<<k<<" mass "<<lev.chainMass[k]
+		  << " lmin "<<r.lmin<<" below lo "<<p.lo<<" of factor "<<f<<std::endl;
+      }
+      if ( r.lmax > p.hi ) {
+	std::cout << GridLogMessage << "BENCH_SPECTRUM_WARN traj "<<traj<<" op "<<k<<" mass "<<lev.chainMass[k]
+		  << " lmax "<<r.lmax<<" above hi "<<p.hi<<" of factor "<<f<<std::endl;
+      }
+    }
+  }
+}
+
+////////////////////////////////////////////////////////////////////////////////////////
+// RHMC with Hasenbusch mass preconditioning (plan H2; M. Hasenbusch hep-lat/0107019, with multiple time
+// scales: Hasenbusch and Jansen hep-lat/0211042). Grid's native pattern (HMC/Mobius2p1f.cc,
+// HMC/Mobius2p1f_DD_RHMC.cc): per flavour, factors D(h_{k+1})/D(h_k), k = 0..n, of the chain
+// mass = h_0 < h_1 < ... < h_n < h_{n+1} = 1, distributed over the levels of the multilevel integrator:
+//   level 0 (1 step)              : factor 0 of every flavour (the light, expensive factor)
+//   level 1 (--nsteps-hb steps)   : factors 1..n, only when --nsteps-hb > 1 (else on level 0)
+//   last level (--nsteps-gauge)   : gauge, only when --nsteps-gauge > 1 (else on the innermost fermion level)
+// Without --hb-masses: one factor D(1)/D(mass) per flavour, the plain one-flavour RHMC as before.
+////////////////////////////////////////////////////////////////////////////////////////
 struct RhmcBenchmark {
   NonCompactU1S2xRGaugeAction<Gimpl> GaugeAction;
   std::vector<std::unique_ptr<FermionActionType> > FermionActions;
+  std::vector<FactorInfo> Factors;   // one per FermionActions entry
   // Levels are members declared before TheAction: ActionLevel::actions refers to the level itself (see QuenchedHMC)
   ActionLevelType Level1;
+  ActionLevelType LevelHB;
   ActionLevelType Level2;
   ActionSetType  TheAction;
   SmearingPolicy Smearing;
-  std::unique_ptr<OmelyanType> Integrator;
+  // std::unique_ptr<OmelyanType> Integrator;
+  std::unique_ptr<IntegratorBaseType> Integrator;   // ForceGradient or MinimumNorm2 (--integrator)
   OneFlavourRationalParams Params;
   RealD remezSec = 0.0;
   // timed (Metropolis) trajectories
@@ -488,38 +805,99 @@ struct RhmcBenchmark {
   RhmcBenchmark(GridBase *VertexGrid,CouplingFields &C,IcosahedralSupport<Gimpl> &Support,MobiusLevel &lev,const BenchParams &P)
     : GaugeAction(1.0,&C.TriW,&C.RectW,&Support),
       Level1(1),
+      LevelHB((P.nsteps_hb > 1) ? P.nsteps_hb : 1),
       Level2((P.nsteps_gauge > 1) ? P.nsteps_gauge : 1)
   {
-    Params.lo              = P.lo;
-    Params.hi              = P.hi;
-    Params.MaxIter         = P.maxiter;
-    Params.tolerance       = P.tol;
-    Params.mdtolerance     = P.mdtol;
-    Params.degree          = P.degree;
-    Params.precision       = 64;
-    Params.BoundsCheckFreq = P.boundsfreq;   // Bounds.h GRID_ASSERTs the x^-1/2 approximation to 100*tol
+    // Params.lo              = P.lo;
+    // Params.hi              = P.hi;
+    // Params.MaxIter         = P.maxiter;
+    // Params.tolerance       = P.tol;
+    // Params.mdtolerance     = P.mdtol;
+    // Params.degree          = P.degree;
+    // Params.precision       = 64;
+    // Params.BoundsCheckFreq = P.boundsfreq;   // Bounds.h GRID_ASSERTs the x^-1/2 approximation to 100*tol
+    // RealD t0 = usecond();
+    // for(int f=0;f<P.Nfp;f++){
+    //   FermionActions.emplace_back(new FermionActionType(&lev.Dpv,&lev.Ddwf,Params));
+    // }
+    Params = FactorParams(P,0);
+    const int  nfactor = lev.ChainSize()-1;            // n+1 factors per flavour
+    const bool splitHB = (nfactor>1) && (P.nsteps_hb>1);
     RealD t0 = usecond();
     for(int f=0;f<P.Nfp;f++){
-      FermionActions.emplace_back(new FermionActionType(&lev.Dpv,&lev.Ddwf,Params));
+      for(int k=0;k<nfactor;k++){
+	FactorInfo fi;
+	fi.flavour = f;
+	fi.k       = k;
+	fi.numMass = lev.chainMass[k+1];
+	fi.denMass = lev.chainMass[k];
+	fi.level   = (splitHB && (k>0)) ? 1 : 0;
+	fi.params  = FactorParams(P,k);
+	fi.mddegree = FactorMdDegree(P,k);
+	Factors.push_back(fi);
+	// FermionActions.emplace_back(new FermionActionType(&lev.ChainOp(k+1),&lev.ChainOp(k),fi.params));
+	FermionActions.emplace_back(new FermionActionType(&lev.ChainOp(k+1),&lev.ChainOp(k),fi.params,fi.mddegree));
+      }
     }
     remezSec = (usecond()-t0)/1.0e6;
     std::cout << FermionActions[0]->LogParameters();
-    std::cout << GridLogMessage << "BENCH_REMEZ Nfp "<<P.Nfp<<" degree "<<P.degree<<" lo "<<P.lo<<" hi "<<P.hi
-	      << " sec(all Nfp terms) "<<remezSec<<std::endl;
+    std::cout << GridLogMessage << "BENCH_REMEZ Nfp "<<P.Nfp<<" factors_per_flavour "<<nfactor<<" degree "<<P.degree
+	      << " lo "<<P.lo<<" hi "<<P.hi<<" sec(all terms) "<<remezSec<<std::endl;
 
     // ActionLevelType Level1(1);
-    for(auto &fa : FermionActions) Level1.push_back(fa.get());
-    if ( P.nsteps_gauge <= 1 ) {
-      Level1.push_back(&GaugeAction);
-      TheAction.push_back(Level1);
-    } else {
-      // ActionLevelType Level2(P.nsteps_gauge);
+    // for(auto &fa : FermionActions) Level1.push_back(fa.get());
+    // if ( P.nsteps_gauge <= 1 ) {
+    //   Level1.push_back(&GaugeAction);
+    //   TheAction.push_back(Level1);
+    // } else {
+    //   // ActionLevelType Level2(P.nsteps_gauge);
+    //   Level2.push_back(&GaugeAction);
+    //   TheAction.push_back(Level1);
+    //   TheAction.push_back(Level2);
+    // }
+    for(size_t a=0;a<FermionActions.size();a++){
+      if ( Factors[a].level==1 ) {
+	LevelHB.push_back(FermionActions[a].get());
+      } else {
+	Level1.push_back(FermionActions[a].get());
+      }
+    }
+    // Gauge: its own innermost level, or the innermost fermion level
+    int gaugeLevel;
+    if ( P.nsteps_gauge > 1 ) {
       Level2.push_back(&GaugeAction);
-      TheAction.push_back(Level1);
+      gaugeLevel = splitHB ? 2 : 1;
+    } else if ( splitHB ) {
+      LevelHB.push_back(&GaugeAction);
+      gaugeLevel = 1;
+    } else {
+      Level1.push_back(&GaugeAction);
+      gaugeLevel = 0;
+    }
+    TheAction.push_back(Level1);
+    if ( splitHB ) {
+      TheAction.push_back(LevelHB);
+    }
+    if ( P.nsteps_gauge > 1 ) {
       TheAction.push_back(Level2);
     }
+    for(size_t a=0;a<Factors.size();a++){
+      const FactorInfo &fi = Factors[a];
+      std::cout << GridLogMessage << "BENCH_HB term "<<a<<" flavour "<<fi.flavour<<" factor "<<fi.k
+		<< " num_mass "<<fi.numMass<<" den_mass "<<fi.denMass<<" level "<<fi.level
+		<< " lo "<<fi.params.lo<<" hi "<<fi.params.hi<<" degree "<<fi.params.degree<<" md_degree "<<fi.mddegree<<std::endl;
+    }
+    std::cout << GridLogMessage << "BENCH_HB gauge level "<<gaugeLevel<<" levels "<<TheAction.size()
+	      << " multipliers 1 "<<(splitHB ? P.nsteps_hb : 0)<<" "<<((P.nsteps_gauge>1) ? P.nsteps_gauge : 0)
+	      << " (0 = level absent)"<<std::endl;
     IntegratorParameters MD(P.nsteps,P.tau);
-    Integrator.reset(new OmelyanType(VertexGrid,MD,TheAction,Smearing));
+    // Integrator.reset(new OmelyanType(VertexGrid,MD,TheAction,Smearing));
+    if ( P.integrator=="fg" ) {
+      Integrator.reset(new ForceGradientType(VertexGrid,MD,TheAction,Smearing));
+    } else {
+      Integrator.reset(new OmelyanType(VertexGrid,MD,TheAction,Smearing));
+    }
+    std::cout << GridLogMessage << "BENCH_INTEGRATOR "<<Integrator->integrator_name()<<" nsteps "<<P.nsteps<<" tau "<<P.tau<<std::endl;
   }
   // TheAction holds pointers to members: not copyable
   RhmcBenchmark(const RhmcBenchmark &) = delete;
@@ -573,6 +951,56 @@ struct RhmcBenchmark {
     std::cout << GridLogMessage << "BENCH_ACTION "<<kind<<" "<<k<<" gauge"
 	      << " deriv_s "<<GaugeAction.deriv_timer()/1.0e6<<" S_s "<<GaugeAction.S_timer()/1.0e6
 	      << " force_max "<<GaugeAction.deriv_max_average()<<std::endl;
+
+    // Force norms over this trajectory (plan H2b; Grid measures them per force evaluation in Integrator::update_P):
+    //   Linf = max_x |F(x)|, L2 = sqrt(sum_x |F(x)|^2 / V); Fdt = the impulse F times the level's step.
+    //   *_max = maximum over the evaluations, *_avg = average over them.
+    for(size_t f=0;f<FermionActions.size();f++){
+      auto &fa = FermionActions[f];
+      const FactorInfo &fi = Factors[f];
+      int nev = fa->deriv_num;
+      std::cout << GridLogMessage << "BENCH_FORCE "<<kind<<" "<<k<<" term "<<f<<" flavour "<<fi.flavour<<" factor "<<fi.k
+		<< " num "<<fi.numMass<<" den "<<fi.denMass<<" level "<<fi.level
+		<< " Linf_max "<<fa->deriv_max_average()<<" L2_avg "<<((nev>0) ? fa->deriv_norm_average() : 0.0)
+		<< " Fdt_Linf_max "<<fa->Fdt_max_average()<<" Fdt_L2_avg "<<((nev>0) ? fa->Fdt_norm_average() : 0.0)
+		<< " nevals "<<nev<<std::endl;
+    }
+    int nevg = GaugeAction.deriv_num;
+    std::cout << GridLogMessage << "BENCH_FORCE "<<kind<<" "<<k<<" gauge"
+	      << " Linf_max "<<GaugeAction.deriv_max_average()<<" L2_avg "<<((nevg>0) ? GaugeAction.deriv_norm_average() : 0.0)
+	      << " Fdt_Linf_max "<<GaugeAction.Fdt_max_average()<<" Fdt_L2_avg "<<((nevg>0) ? GaugeAction.Fdt_norm_average() : 0.0)
+	      << " nevals "<<nevg<<std::endl;
+  }
+
+  // Reversibility test (NM item 3; same check as tests/hmc/Test_hmc_S2xR_*.cc): fresh momenta and pseudofermions,
+  // integrate forward, flip P, integrate back, flip P. A reversible integrator returns A, P and H to solver
+  // accuracy. Works on a copy: the configuration A is not changed.
+  void ReverseTest(Field &A,GridSerialRNG &sRNG,GridParallelRNG &pRNG,int r)
+  {
+    typedef decltype(Integrator->P) MomentaFieldType;
+    Field Anew(A.Grid());
+    Anew = A;
+    RealD t0 = usecond();
+    Integrator->refresh(Anew,sRNG,pRNG);
+    MomentaFieldType P0(A.Grid());
+    P0 = Integrator->P;
+    RealD H0 = Integrator->S(Anew);
+    Integrator->integrate(Anew);
+    RealD H1 = Integrator->S(Anew);
+    Integrator->reverse_momenta();
+    Integrator->integrate(Anew);
+    Integrator->reverse_momenta();
+    RealD H2 = Integrator->S(Anew);
+
+    Field dA(A.Grid());
+    dA = Anew - A;
+    MomentaFieldType dP(A.Grid());
+    dP = Integrator->P - P0;
+    RealD relA = std::sqrt(norm2(dA)/norm2(A));
+    RealD relP = std::sqrt(norm2(dP)/norm2(P0));
+    std::cout << GridLogMessage << "BENCH_REVERSE "<<r<<" integrator "<<Integrator->integrator_name()
+	      << " dH_forward "<<H1-H0<<" H_back-H0 "<<H2-H0<<" rel_dA "<<relA<<" rel_dP "<<relP
+	      << " sec "<<(usecond()-t0)/1.0e6<<std::endl;
   }
 
   void Summary(int L,int Nt,int Ls,const Coordinate &mpi,const BenchParams &P) const
@@ -589,7 +1017,8 @@ struct RhmcBenchmark {
     }
     std::cout << GridLogMessage << "BENCH_SUMMARY L "<<L<<" Nt "<<Nt<<" Ls "<<Ls<<" mpi "<<mpi
 	      << " Nfp "<<P.Nfp<<" b "<<P.b<<" c "<<P.c<<" M5 "<<P.M5<<" mass "<<P.mass
-	      << " tau "<<P.tau<<" nsteps "<<P.nsteps<<" nsteps_gauge "<<P.nsteps_gauge
+	      << " tau "<<P.tau<<" nsteps "<<P.nsteps<<" nsteps_hb "<<P.nsteps_hb<<" nsteps_gauge "<<P.nsteps_gauge
+	      << " hb_factors "<<P.hbMasses.size()+1<<" integrator "<<P.integrator<<" md_degree "<<P.md_degree
 	      << " degree "<<P.degree<<" lo "<<P.lo<<" hi "<<P.hi<<" tol "<<P.tol<<" mdtol "<<P.mdtol
 	      << " ntimed "<<n<<" sec_traj_median "<<median<<" sec_traj_mean "<<mean
 	      << " acc "<<(RealD)naccept/n<<" exp_mdH "<<expdH<<" remez_sec "<<remezSec<<std::endl;
@@ -655,6 +1084,9 @@ int main (int argc, char ** argv)
     Levels.emplace_back(new MobiusLevel(Ls,latt_size,mpi_layout,Dw,P));
     std::cout << GridLogMessage << "Ls "<<Ls<<" : "<<Levels.back()->Ddwf.Description()<<std::endl;
   }
+  for(int k=0;k<Levels[0]->ChainSize();k++){
+    std::cout << GridLogMessage << "BENCH_HB chain operator "<<k<<" wall mass "<<Levels[0]->chainMass[k]<<std::endl;
+  }
 
   ///////////////////////////////////////////////////////////
   // Exact sizes (formula vs Grid's site count; poles included)
@@ -706,9 +1138,10 @@ int main (int argc, char ** argv)
 
     Gimpl::ColdConfiguration(pRNG,A);
     QuenchedHMC Quench(&VertexGrid,Couplings,Support,P.qsteps,P.tau);
-    for(int traj=0;traj<P.nquench;traj++){
-      Quench.Trajectory(A,sRNG,pRNG);
-    }
+    // for(int traj=0;traj<P.nquench;traj++){
+    //   Quench.Trajectory(A,sRNG,pRNG);
+    // }
+    Thermalise(Quench,A,sRNG,pRNG,P);
     for(int cfg=0;cfg<P.nmeas;cfg++){
       if ( cfg>0 ) {
 	for(int traj=0;traj<P.nsep;traj++){
@@ -724,7 +1157,66 @@ int main (int argc, char ** argv)
     for(auto &m : Mres){
       m.Report(L,mpi_layout);
     }
-    std::cout << GridLogMessage << "BENCH_QUENCH_SUMMARY ntraj "<<Quench.ntraj<<" acc_rate "<<(RealD)Quench.naccept/Quench.ntraj<<std::endl;
+    Quench.ReportBlocks(10);
+    std::cout << GridLogMessage << "BENCH_QUENCH_SUMMARY ntraj "<<Quench.ntraj<<" acc_rate "<<(RealD)Quench.naccept/Quench.ntraj
+	      << " forced "<<Quench.nforce<<std::endl;
+  }
+
+  ///////////////////////////////////////////////////////////
+  // Spectral range of every Hasenbusch chain operator on thermalised quenched configurations (plan H2c)
+  ///////////////////////////////////////////////////////////
+  if ( P.mode == "spectrum" ) {
+    Gimpl::ColdConfiguration(pRNG,A);
+    QuenchedHMC Quench(&VertexGrid,Couplings,Support,P.qsteps,P.tau);
+    Thermalise(Quench,A,sRNG,pRNG,P);
+
+    // Extremes over the configurations, per Ls and chain operator
+    std::vector<std::vector<RealD> > lminAll(Levels.size());
+    std::vector<std::vector<RealD> > lmaxAll(Levels.size());
+    for(size_t i=0;i<Levels.size();i++){
+      lminAll[i].assign(Levels[i]->ChainSize(),1.0e30);
+      lmaxAll[i].assign(Levels[i]->ChainSize(),0.0);
+    }
+
+    for(int cfg=0;cfg<P.nmeas;cfg++){
+      if ( cfg>0 ) {
+	for(int traj=0;traj<P.nsep;traj++){
+	  Quench.Trajectory(A,sRNG,pRNG);
+	}
+      }
+      Dw.ImportGauge(A);   // shared 4D kernel of every chain operator and Ls
+      for(size_t i=0;i<Levels.size();i++){
+	MobiusLevel &lev = *Levels[i];
+	for(int k=0;k<lev.ChainSize();k++){
+	  SpectrumResult r = MeasureSpectrum(lev.ChainOp(k),&lev.Grid5,&VertexGrid,pRNG,P);
+	  std::cout << GridLogMessage << "BENCH_SPECTRUM_OP cfg "<<cfg<<" Ls "<<lev.Ls<<" op "<<k<<" mass "<<lev.chainMass[k]
+		    << " lmin "<<r.lmin<<" lmax "<<r.lmax<<" inv_iters "<<r.nit<<" cg_iters "<<r.cgIters
+		    << " last_rel_change "<<r.lastChange<<(r.lastChange<P.spec_rtol ? "" : " NOT_CONVERGED")
+		    << " sec "<<r.sec<<std::endl;
+	  lminAll[i][k] = std::min(lminAll[i][k],r.lmin);
+	  lmaxAll[i][k] = std::max(lmaxAll[i][k],r.lmax);
+	}
+      }
+    }
+
+    for(size_t i=0;i<Levels.size();i++){
+      MobiusLevel &lev = *Levels[i];
+      for(int k=0;k<lev.ChainSize();k++){
+	std::cout << GridLogMessage << "BENCH_SPECTRUM_RANGE L "<<L<<" Nt "<<Nt<<" Ls "<<lev.Ls<<" op "<<k<<" mass "<<lev.chainMass[k]
+		  << " lmin(min over cfg) "<<lminAll[i][k]<<" lmax(max over cfg) "<<lmaxAll[i][k]<<" ncfg "<<P.nmeas<<std::endl;
+      }
+      // Factor k: numerator D(chainMass[k+1]), denominator D(chainMass[k]); range with margin 0.5 below, 1.25 above
+      for(int k=0;k+1<lev.ChainSize();k++){
+	RealD lo = 0.5*std::min(lminAll[i][k],lminAll[i][k+1]);
+	RealD hi = 1.25*std::max(lmaxAll[i][k],lmaxAll[i][k+1]);
+	std::cout << GridLogMessage << "BENCH_SPECTRUM_FACTOR L "<<L<<" Nt "<<Nt<<" Ls "<<lev.Ls<<" factor "<<k
+		  << " num_mass "<<lev.chainMass[k+1]<<" den_mass "<<lev.chainMass[k]
+		  << " suggested lo "<<lo<<" hi "<<hi<<" ln(hi/lo) "<<std::log(hi/lo)<<std::endl;
+      }
+    }
+    Quench.ReportBlocks(10);
+    std::cout << GridLogMessage << "BENCH_QUENCH_SUMMARY ntraj "<<Quench.ntraj<<" acc_rate "<<(RealD)Quench.naccept/Quench.ntraj
+	      << " forced "<<Quench.nforce<<std::endl;
   }
 
   ///////////////////////////////////////////////////////////
@@ -740,9 +1232,10 @@ int main (int argc, char ** argv)
     Gimpl::ColdConfiguration(pRNG,A);
     {
       QuenchedHMC Quench(&VertexGrid,Couplings,Support,P.qsteps,P.tau);
-      for(int traj=0;traj<P.nquench;traj++){
-	Quench.Trajectory(A,sRNG,pRNG);
-      }
+      // for(int traj=0;traj<P.nquench;traj++){
+      // 	Quench.Trajectory(A,sRNG,pRNG);
+      // }
+      Thermalise(Quench,A,sRNG,pRNG,P);
     }
     Dw.ImportGauge(A);
 
@@ -756,11 +1249,17 @@ int main (int argc, char ** argv)
       PowerMethod<FermionField> Power;
       RealD lmaxM = Power(MdagM,x);
       RealD lmaxV = Power(VdagV,x);
+      // With per-factor --hb-hi the smallest of them must exceed lambda_max (lambda_max barely depends on the wall mass)
+      RealD hiCheck = P.hi;
+      for(auto h : P.hbHi){
+	hiCheck = std::min(hiCheck,h);
+      }
       std::cout << GridLogMessage << "BENCH_SPECTRUM Ls "<<lev.Ls<<" lambda_max MdagM "<<lmaxM<<" VdagV "<<lmaxV
-		<< " Remez [lo,hi] = ["<<P.lo<<","<<P.hi<<"]"<<std::endl;
-      if ( std::max(lmaxM,lmaxV) > P.hi ) {
-	std::cout << GridLogMessage << "BENCH_ABORT lambda_max "<<std::max(lmaxM,lmaxV)<<" exceeds --hi "<<P.hi
-		  << ": rerun with a larger --hi (20% margin suggested)"<<std::endl;
+		<< " Remez [lo,hi] = ["<<P.lo<<","<<P.hi<<"] smallest hi in use "<<hiCheck<<std::endl;
+      // if ( std::max(lmaxM,lmaxV) > P.hi ) {
+      if ( std::max(lmaxM,lmaxV) > hiCheck ) {
+	std::cout << GridLogMessage << "BENCH_ABORT lambda_max "<<std::max(lmaxM,lmaxV)<<" exceeds hi "<<hiCheck
+		  << ": rerun with a larger --hi / --hb-hi (20% margin suggested)"<<std::endl;
 	Grid_finalize();
 	return 1;
       }
@@ -771,9 +1270,16 @@ int main (int argc, char ** argv)
       R.Trajectory(A,sRNG,pRNG,false,k);
       if ( k==0 ) HostMemoryReport(&VertexGrid,GridLogMessage,"after first RHMC trajectory");
     }
+    for(int r=0;r<P.reverse_test;r++){
+      R.ReverseTest(A,sRNG,pRNG,r);
+    }
     for(int k=0;k<P.ntraj;k++){
       R.Trajectory(A,sRNG,pRNG,true,k);
       if ( (k==0) && (P.nwarm==0) ) HostMemoryReport(&VertexGrid,GridLogMessage,"after first RHMC trajectory");
+      if ( (P.spec_every>0) && ((k+1)%P.spec_every==0) ) {
+	Dw.ImportGauge(A);   // the current (accepted or kept) configuration; the actions re-import at their next refresh
+	MonitorSpectrum(lev,&VertexGrid,pRNG,P,k);
+      }
     }
     R.Summary(L,Nt,lev.Ls,mpi_layout,P);
 

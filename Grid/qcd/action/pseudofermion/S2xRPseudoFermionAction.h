@@ -314,29 +314,54 @@ public:
   MultiShiftFunction PowerNegHalf;
   MultiShiftFunction MDPowerQuarter;
   MultiShiftFunction MDPowerNegHalf;
+  // _claude: degree of the MD (force) rational functions; the action functions keep param.degree. A cruder force
+  // approximation keeps the HMC exact: the force is the exact gradient of the cruder action, and heatbath and
+  // accept/reject use the accurate one (M. A. Clark and A. D. Kennedy, hep-lat/0608015).
+  int mddegree;
 
+  // mddegree_ = 0: the MD functions come from the action's Remez run (the original behaviour)
   OneFlavourRationalRatioS2xRPseudoFermionAction(Operator *NumOp_,
 						 Operator *DenOp_,
-						 const Params &param_)
+						 const Params &param_,
+						 int mddegree_ = 0)
     : NumOp(NumOp_),
       DenOp(DenOp_),
       param(param_),
       Phi(DenOp_->FermionGrid()),
-      ActionCalls(0)
+      ActionCalls(0),
+      mddegree((mddegree_>0) ? mddegree_ : param_.degree)
   {
     GRID_ASSERT(NumOp->FermionGrid()==DenOp->FermionGrid());
     AlgRemez remez(param.lo,param.hi,param.precision);
+    const bool separateMD = (mddegree != param.degree);
 
     std::cout << GridLogMessage << "Generating degree "<<param.degree<<" for x^(1/2)"<<std::endl;
     remez.generateApprox(param.degree,1,2);
     PowerNegHalf.Init(remez,param.tolerance,true);
-    MDPowerNegHalf.Init(remez,param.mdtolerance,true);
+    // MDPowerNegHalf.Init(remez,param.mdtolerance,true);
+    if ( !separateMD ) {
+      MDPowerNegHalf.Init(remez,param.mdtolerance,true);
+    }
 
     std::cout << GridLogMessage << "Generating degree "<<param.degree<<" for x^(1/4)"<<std::endl;
     remez.generateApprox(param.degree,1,4);
     PowerQuarter.Init(remez,param.tolerance,false);
-    MDPowerQuarter.Init(remez,param.mdtolerance,false);
+    // MDPowerQuarter.Init(remez,param.mdtolerance,false);
+    if ( !separateMD ) {
+      MDPowerQuarter.Init(remez,param.mdtolerance,false);
+    }
     PowerNegQuarter.Init(remez,param.tolerance,true);
+
+    // _claude: MD functions from their own Remez runs at the MD degree, same interval [lo,hi]
+    if ( separateMD ) {
+      std::cout << GridLogMessage << "Generating MD degree "<<mddegree<<" for x^(1/2)"<<std::endl;
+      remez.generateApprox(mddegree,1,2);
+      MDPowerNegHalf.Init(remez,param.mdtolerance,true);
+
+      std::cout << GridLogMessage << "Generating MD degree "<<mddegree<<" for x^(1/4)"<<std::endl;
+      remez.generateApprox(mddegree,1,4);
+      MDPowerQuarter.Init(remez,param.mdtolerance,false);
+    }
   }
   virtual std::string action_name()
   {
@@ -348,6 +373,7 @@ public:
     sstream << GridLogMessage << "["<<action_name()<<"] numerator   " << NumOp->Description() << std::endl;
     sstream << GridLogMessage << "["<<action_name()<<"] denominator " << DenOp->Description() << std::endl;
     sstream << GridLogMessage << "["<<action_name()<<"] " << param << std::endl;
+    sstream << GridLogMessage << "["<<action_name()<<"] MD (force) degree " << mddegree << std::endl;
     return sstream.str();
   }
   // S = | ( Mdag M )^{-1/4} ( Vdag V )^{1/4} phi |^2, so phi = ( Vdag V )^{-1/4} ( Mdag M )^{1/4} eta
