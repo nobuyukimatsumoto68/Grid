@@ -43,6 +43,8 @@
           [--Ls-list 8.12.16] [--b 0.5] [--c 0.5] [--M5 1.2] [--mass 0.0] [--napply 10] [--seed 1]
           [--nquench 50] [--nmeas 1] [--nsep 10] [--qsteps 10] [--tau 1.0]
           [--src x.y.patch (default L/2.L/2.0)] [--tsrc 0] [--tmin (default max(2,Nt/8))] [--tol 1e-10] [--maxiter 50000]
+          mres: [--mres-local 1 (m_res per sink site vs geodesic distance, plan H7)] [--src-vertex 1 (second source
+                 at a 5-fold vertex)] [--mres-bins 16] [--mres-out prefix]
           rhmc: [--Nfp 1] [--nsteps 12] [--nsteps-gauge 1] [--nwarm 2] [--ntraj 3] [--degree 14] [--lo 1e-3] [--hi 500]
                 [--tol 1e-10 (action)] [--mdtol 1e-8] [--boundsfreq 20 (0 = off; the check ABORTS if the
                  Remez x^-1/2 error > 100 tol, likely for massless at small --lo and degree 14)]
@@ -55,6 +57,9 @@
                  with BENCH_SPECTRUM_WARN when an operator leaves the Remez window of a factor that uses it]
                 [--reverse-test n (0 = off): after the warm-up, n times: fresh momenta, integrate forward, flip P,
                  integrate back, flip P (BENCH_REVERSE: forward dH, H_back - H0, relative change of A and P)]
+      --mode stot : (H6) trajectory-length scan at fixed step size tau/nsteps from one thermalised configuration:
+                 [--stot-steps 2.3.4.6] [--stot-momenta 4] [--tflow 1.0] [--nflow 100]; same momenta and pseudofermions
+                 for every length; decorrelation = |Delta S| of the spatially flowed gauge action (BENCH_STOT)
 
     m_res (T. Blum et al., hep-lat/0007038; port of Grid CayleyFermion5D::ContractJ5q):
       psi = M^-1 ImportPhysicalSource(eta), eta = point source, spin column alpha
@@ -145,6 +150,16 @@ struct BenchParams {
   int   spec_every = 0;
   // rhmc: number of reversibility tests after the warm-up (0 = off); they do not change the configuration
   int   reverse_test = 0;
+  // --mode stot (plan H6): step counts at fixed step size tau/nsteps, momentum draws, spatial flow
+  std::vector<int> stotSteps = {2,3,4,6};
+  int   stot_momenta = 4;
+  RealD tflow = 1.0;
+  int   nflow = 100;
+  // --mode mres, plan H7: m_res per sink site vs geodesic distance; second source at a 5-fold vertex
+  int   mres_local = 0;
+  int   src_vertex = 0;
+  int   mres_bins  = 16;
+  std::string mres_out = "mres_local";
 
   void Parse(int argc,char **argv)
   {
@@ -210,9 +225,18 @@ struct BenchParams {
     getR("--spec-rtol",spec_rtol);
     getI("--spec-every",spec_every);
     getI("--reverse-test",reverse_test);
+    if ( has("--stot-steps") ) GridCmdOptionIntVector(str("--stot-steps"),stotSteps);
+    getI("--stot-momenta",stot_momenta);
+    getR("--tflow",tflow);
+    getI("--nflow",nflow);
+    getI("--mres-local",mres_local);
+    getI("--src-vertex",src_vertex);
+    getI("--mres-bins",mres_bins);
+    if ( has("--mres-out") ) mres_out = str("--mres-out");
     GRID_ASSERT(LsList.size()>0);
     // GRID_ASSERT((mode=="setup")||(mode=="mres")||(mode=="rhmc"));
-    GRID_ASSERT((mode=="setup")||(mode=="mres")||(mode=="rhmc")||(mode=="spectrum"));
+    // GRID_ASSERT((mode=="setup")||(mode=="mres")||(mode=="rhmc")||(mode=="spectrum"));
+    GRID_ASSERT((mode=="setup")||(mode=="mres")||(mode=="rhmc")||(mode=="spectrum")||(mode=="stot"));
     // Hasenbusch masses strictly increasing inside (mass,1)
     RealD below = mass;
     for(auto h : hbMasses){
@@ -251,6 +275,11 @@ struct BenchParams {
     std::cout << " md-degree "<<md_degree<<" hb-md-degree";
     for(auto x : hbMdDegree) std::cout << " "<<x;
     std::cout << " spec_cgtol "<<spec_cgtol<<" spec_maxit "<<spec_maxit<<" spec_rtol "<<spec_rtol<<" spec_every "<<spec_every<<" reverse_test "<<reverse_test<<std::endl;
+    std::cout << GridLogMessage << "BENCH_PARAM stot-steps";
+    for(auto n : stotSteps) std::cout << " "<<n;
+    std::cout << " stot_momenta "<<stot_momenta<<" tflow "<<tflow<<" nflow "<<nflow<<std::endl;
+    std::cout << GridLogMessage << "BENCH_PARAM mres_local "<<mres_local<<" src_vertex "<<src_vertex
+	      << " mres_bins "<<mres_bins<<" mres_out "<<mres_out<<std::endl;
   }
 };
 
@@ -438,6 +467,40 @@ struct QuenchedHMC {
   }
 };
 
+////////////////////////////////////////////////////////////////////////////////////////
+// Spatial-only gradient flow (plan H6; M. Luscher, arXiv:1006.4518, abelian case), as NM's coarse
+// includes/flow_claude.h: Euler steps theta <- theta - eps dS_triangle/dtheta on the sphere links only, temporal
+// links untouched. For the non-compact action dS_triangle/dtheta = beta sum_{triangles} w Theta, and
+// SphereLoopSums returns sum w (i Theta) per link, so A_sphere <- A_sphere - eps beta SphereLoopSums (beta = 1 here:
+// the coupling-file weights carry the couplings, as in NonCompactU1S2xRGaugeAction::deriv).
+////////////////////////////////////////////////////////////////////////////////////////
+static void SpatialFlow(Field &A,IcosahedralSupport<Gimpl> &Support,CouplingFields &C,RealD tflow,int nflow)
+{
+  GridBase *EdgeGrid   = Support.EdgeGrid;
+  GridBase *VertexGrid = Support.VertexGrid;
+  Gimpl::SphereGaugeField Asphere(EdgeGrid);
+  Gimpl::LinkField        Aflat(VertexGrid);
+  Gimpl::LinkField        sumX(EdgeGrid);
+  Gimpl::LinkField        sumY(EdgeGrid);
+  Gimpl::LinkField        sumD(EdgeGrid);
+  Gimpl::LinkField        link(EdgeGrid);
+  const RealD eps = tflow/nflow;
+  for(int i=0;i<nflow;i++){
+    Gimpl::Split(A,Asphere,Aflat);
+    Support.SphereLoopSums(Asphere,C.TriW,sumX,sumY,sumD);
+    link = PeekIndex<LorentzIndex>(Asphere,IcosahedronPatchX);
+    link = link - eps*sumX;
+    PokeIndex<LorentzIndex>(Asphere,link,IcosahedronPatchX);
+    link = PeekIndex<LorentzIndex>(Asphere,IcosahedronPatchY);
+    link = link - eps*sumY;
+    PokeIndex<LorentzIndex>(Asphere,link,IcosahedronPatchY);
+    link = PeekIndex<LorentzIndex>(Asphere,IcosahedronPatchDiagonal);
+    link = link - eps*sumD;
+    PokeIndex<LorentzIndex>(Asphere,link,IcosahedronPatchDiagonal);
+    Gimpl::Merge(A,Asphere,Aflat,0.0);
+  }
+}
+
 // Quench thermalisation: --nquench-force forced-accept trajectories, then --nquench Metropolis ones
 static void Thermalise(QuenchedHMC &Quench,Field &A,GridSerialRNG &sRNG,GridParallelRNG &pRNG,const BenchParams &P)
 {
@@ -566,6 +629,12 @@ struct MresAccumulator {
   std::vector<std::vector<RealD> > CJ;    // [cfg][dt]
   std::vector<int>   iters;               // per column solve
   std::vector<RealD> secs;                // per column solve
+  // plan H7 (--mres-local): per sink site, sums over the plateau window of C_PP(x,t) and C_J5q(x,t), in the
+  // coupling file's row order (GetSphereSlice: hypercuboid rows, then south and north pole)
+  bool local = false;
+  std::string tag = "site";               // source label in the output files
+  std::vector<std::vector<RealD> > sitePP; // [cfg][row]
+  std::vector<std::vector<RealD> > siteJ;  // [cfg][row]
 
   MresAccumulator(int Ls_,int Nt_,int tsrc_,int tmin_) : Ls(Ls_), Nt(Nt_), tsrc(tsrc_), tmin(tmin_) {}
 
@@ -636,6 +705,123 @@ struct MresAccumulator {
       std::cout << GridLogMessage << "BENCH_MRES_T cfg "<<cfg<<" Ls "<<Ls<<" dt "<<dt
 		<< " C_PP "<<cpp[dt]<<" C_J5q "<<cj[dt]<<" mres "<<cj[dt]/cpp[dt]<<std::endl;
     }
+
+    // plan H7: per-site sums over the plateau window, one sphere slice per time in the window
+    if ( local ) {
+      std::vector<ComplexField::scalar_object> slice;
+      std::vector<RealD> pp;
+      std::vector<RealD> jj;
+      for(int dt=tmin;dt<=Nt-tmin;dt++){
+	int t = (tsrc+dt)%Nt;
+	// Coordinate orthog({t});   // wrong: {t} selects the size constructor, a vector of length t
+	Coordinate orthog(1);
+	orthog[0] = t;
+	GetSphereSlice(dPP,slice,orthog);
+	if ( pp.size()==0 ) {
+	  pp.assign(slice.size(),0.0);
+	  jj.assign(slice.size(),0.0);
+	}
+	for(size_t r=0;r<slice.size();r++){
+	  pp[r] += real(TensorRemove(slice[r]));
+	}
+	GetSphereSlice(dJ,slice,orthog);
+	for(size_t r=0;r<slice.size();r++){
+	  jj[r] += real(TensorRemove(slice[r]));
+	}
+      }
+      sitePP.push_back(pp);
+      siteJ.push_back(jj);
+    }
+  }
+
+  // plan H7: m_res per sink site (ratio of plateau sums), jackknife over configurations, binned in the geodesic
+  // distance to the source row; files <prefix>_L<L>_Nt<Nt>_Ls<Ls>_<tag>_{sites,bins}.dat written by the boss rank
+  void ReportLocal(const IcosahedralCouplingFile &File,int srcRow,int L,const BenchParams &P,GridBase *grid) const
+  {
+    const int ncfg = sitePP.size();
+    if ( ncfg==0 ) return;
+    const int n = sitePP[0].size();
+    GRID_ASSERT(n==File.Nvertex());
+    std::vector<RealD> totPP(n,0.0);
+    std::vector<RealD> totJ(n,0.0);
+    for(int k=0;k<ncfg;k++){
+      for(int r=0;r<n;r++){
+	totPP[r] += sitePP[k][r];
+	totJ[r]  += siteJ[k][r];
+      }
+    }
+    std::vector<RealD> m(n);
+    std::vector<RealD> err(n,0.0);
+    std::vector<std::vector<RealD> > jk(ncfg,std::vector<RealD>(n));
+    for(int r=0;r<n;r++){
+      m[r] = totJ[r]/totPP[r];
+    }
+    if ( ncfg>1 ) {
+      for(int k=0;k<ncfg;k++){
+	for(int r=0;r<n;r++){
+	  jk[k][r] = (totJ[r]-siteJ[k][r])/(totPP[r]-sitePP[k][r]);
+	}
+      }
+      for(int r=0;r<n;r++){
+	RealD mean = 0.0;
+	for(int k=0;k<ncfg;k++) mean += jk[k][r]/ncfg;
+	RealD s = 0.0;
+	for(int k=0;k<ncfg;k++) s += (jk[k][r]-mean)*(jk[k][r]-mean);
+	err[r] = std::sqrt(s*(ncfg-1)/ncfg);
+      }
+    }
+    // geodesic distance to the source row
+    std::vector<RealD> d(n);
+    for(int r=0;r<n;r++){
+      RealD c = 0.0;
+      for(int i=0;i<3;i++) c += File.Position(r,i)*File.Position(srcRow,i);
+      c = std::max(-1.0,std::min(1.0,c));
+      d[r] = std::acos(c);
+    }
+    // bins in [0,pi]: mean of the per-site values, jackknife over configurations
+    const int nb = P.mres_bins;
+    std::vector<int>   cnt(nb,0);
+    std::vector<RealD> bm(nb,0.0);
+    std::vector<RealD> be(nb,0.0);
+    std::vector<std::vector<RealD> > bjk(ncfg,std::vector<RealD>(nb,0.0));
+    for(int r=0;r<n;r++){
+      int b = std::min(nb-1,(int)(d[r]/M_PI*nb));
+      cnt[b]++;
+      bm[b] += m[r];
+      for(int k=0;k<ncfg;k++) bjk[k][b] += (ncfg>1) ? jk[k][r] : m[r];
+    }
+    for(int b=0;b<nb;b++){
+      if ( cnt[b]==0 ) continue;
+      bm[b] /= cnt[b];
+      if ( ncfg>1 ) {
+	RealD mean = 0.0;
+	for(int k=0;k<ncfg;k++) mean += bjk[k][b]/cnt[b]/ncfg;
+	RealD s = 0.0;
+	for(int k=0;k<ncfg;k++) s += (bjk[k][b]/cnt[b]-mean)*(bjk[k][b]/cnt[b]-mean);
+	be[b] = std::sqrt(s*(ncfg-1)/ncfg);
+      }
+      std::cout << GridLogMessage << "BENCH_MRES_LOCAL_BIN L "<<L<<" Nt "<<Nt<<" Ls "<<Ls<<" src "<<tag<<" bin "<<b
+		<< " d "<<(b+0.5)*M_PI/nb<<" nsites "<<cnt[b]<<" mres "<<bm[b]<<" err "<<be[b]<<" ncfg "<<ncfg<<std::endl;
+    }
+    if ( grid->IsBoss() ) {
+      std::string base = P.mres_out+"_L"+std::to_string(L)+"_Nt"+std::to_string(Nt)+"_Ls"+std::to_string(Ls)+"_"+tag;
+      std::ofstream fs(base+"_sites.dat");
+      fs << "# m_res per sink site (plan H7): row x y patch(-1 S pole, -2 N pole) rx ry rz d(geodesic, units of R) mres err ; ncfg "
+	 << ncfg<<" src_row "<<srcRow<<" window "<<tmin<<".."<<Nt-tmin<<"\n";
+      fs << std::setprecision(10);
+      for(int r=0;r<n;r++){
+	fs << r<<" "<<File.vertex[r*4+0]<<" "<<File.vertex[r*4+1]<<" "<<File.vertex[r*4+2]<<" "
+	   << File.Position(r,0)<<" "<<File.Position(r,1)<<" "<<File.Position(r,2)<<" "<<d[r]<<" "<<m[r]<<" "<<err[r]<<"\n";
+      }
+      std::ofstream fb(base+"_bins.dat");
+      fb << "# m_res binned in geodesic distance (plan H7): bin d_center d_lo d_hi nsites mres err ; ncfg "<<ncfg<<"\n";
+      fb << std::setprecision(10);
+      for(int b=0;b<nb;b++){
+	if ( cnt[b]==0 ) continue;
+	fb << b<<" "<<(b+0.5)*M_PI/nb<<" "<<b*M_PI/nb<<" "<<(b+1)*M_PI/nb<<" "<<cnt[b]<<" "<<bm[b]<<" "<<be[b]<<"\n";
+      }
+      std::cout << GridLogMessage << "BENCH_MRES_LOCAL_FILES "<<base<<"_sites.dat "<<base<<"_bins.dat"<<std::endl;
+    }
   }
 
   // Plateau: mean of C_J5q(dt)/C_PP(dt) over tmin <= dt <= Nt-tmin
@@ -692,7 +878,7 @@ struct MresAccumulator {
     std::cout << GridLogMessage << "BENCH_MRES L "<<L<<" Nt "<<Nt<<" Ls "<<Ls<<" mpi "<<mpi
 	      << " mres "<<mres<<" err "<<err<<" ncfg "<<ncfg<<" window "<<tmin<<".."<<Nt-tmin
 	      << " cg_iters_mean "<<itmean<<" cg_iters_max "<<itmax
-	      << " sec_per_column "<<secmean<<" sec_per_propagator(4 col) "<<4.0*secmean<<std::endl;
+	      << " sec_per_column "<<secmean<<" sec_per_propagator(4 col) "<<4.0*secmean<<" src "<<tag<<std::endl;
   }
 };
 
@@ -1003,6 +1189,93 @@ struct RhmcBenchmark {
 	      << " sec "<<(usecond()-t0)/1.0e6<<std::endl;
   }
 
+  // Trajectory-length scan (plan H6; NM's coarse s_tot design): from the configuration A0, for every momentum draw m
+  // and step count n in --stot-steps, one trajectory of n steps and length n * (tau/nsteps), with the RNGs reseeded per
+  // m so that every length starts from the same momenta and pseudofermions. Decorrelation = |Delta S| of the spatially
+  // flowed gauge action between A0 and the trajectory end. A0 is not changed.
+  void StotScan(Field &A0,GridSerialRNG &sRNG,GridParallelRNG &pRNG,IcosahedralSupport<Gimpl> &Support,
+		CouplingFields &C,const BenchParams &P)
+  {
+    const RealD eps = P.tau/P.nsteps;
+    const int ns = (int)P.stotSteps.size();
+    // Flowed and unflowed gauge actions of the start configuration
+    Field Aflow(A0.Grid());
+    Aflow = A0;
+    SpatialFlow(Aflow,Support,C,P.tflow,P.nflow);
+    RealD tri0;
+    RealD rect0;
+    GaugeAction.LoopAction(Aflow,tri0,rect0);
+    RealD raw0 = GaugeAction.S(A0);
+    RealD triraw0;
+    RealD rectraw0;
+    GaugeAction.LoopAction(A0,triraw0,rectraw0);
+    // check of the flow: the triangle action must decrease (flow time 0 -> tflow)
+    std::cout << GridLogMessage << "BENCH_STOT_START eps "<<eps<<" tflow "<<P.tflow<<" nflow "<<P.nflow
+	      << " S_raw "<<raw0<<" S_triangle raw "<<triraw0<<" flowed "<<tri0<<" S_rect raw "<<rectraw0<<" flowed "<<rect0
+	      << (tri0<triraw0 ? "" : " FLOW_DID_NOT_DECREASE_TRIANGLE_ACTION")<<std::endl;
+
+    std::vector<RealD> sumAbsDH(ns,0.0);
+    std::vector<RealD> sumAcc(ns,0.0);
+    std::vector<RealD> sumDtri(ns,0.0);
+    std::vector<RealD> sumDfull(ns,0.0);
+    std::vector<RealD> sumDraw(ns,0.0);
+    std::vector<RealD> sumSec(ns,0.0);
+    for(int m=0;m<P.stot_momenta;m++){
+      for(int i=0;i<ns;i++){
+	const int n = P.stotSteps[i];
+	// identical momenta and pseudofermions for every length at this m
+	std::vector<int> ps({P.seed+100+m,P.seed+200+m,P.seed+300+m,P.seed+400+m});
+	std::vector<int> ss({P.seed+500+m,P.seed+600+m,P.seed+700+m,P.seed+800+m});
+	pRNG.SeedFixedIntegers(ps);
+	sRNG.SeedFixedIntegers(ss);
+	Integrator->Params.MDsteps = n;
+	Integrator->Params.trajL   = n*eps;
+
+	Field A(A0.Grid());
+	A = A0;
+	RealD t0 = usecond();
+	Integrator->refresh(A,sRNG,pRNG);
+	RealD H0 = Integrator->S(A);
+	Integrator->integrate(A);
+	RealD H1 = Integrator->S(A);
+	RealD sec = (usecond()-t0)/1.0e6;
+	RealD dH = H1-H0;
+
+	RealD raw = GaugeAction.S(A);
+	Aflow = A;
+	SpatialFlow(Aflow,Support,C,P.tflow,P.nflow);
+	RealD tri;
+	RealD rect;
+	GaugeAction.LoopAction(Aflow,tri,rect);
+	RealD dtri  = std::fabs(tri-tri0);
+	RealD dfull = std::fabs((tri+rect)-(tri0+rect0));
+	RealD draw  = std::fabs(raw-raw0);
+	RealD acc   = std::min(1.0,std::exp(-dH));
+	std::cout << GridLogMessage << "BENCH_STOT m "<<m<<" nsteps "<<n<<" tau "<<n*eps<<" dH "<<dH<<" accprob "<<acc
+		  << " dS_flow_triangle "<<dtri<<" dS_flow_full "<<dfull<<" dS_raw "<<draw<<" sec "<<sec<<std::endl;
+	sumAbsDH[i] += std::fabs(dH);
+	sumAcc[i]   += acc;
+	sumDtri[i]  += dtri;
+	sumDfull[i] += dfull;
+	sumDraw[i]  += draw;
+	sumSec[i]   += sec;
+      }
+    }
+    const RealD nm = (RealD)P.stot_momenta;
+    for(int i=0;i<ns;i++){
+      const int n = P.stotSteps[i];
+      RealD tau = n*eps;
+      std::cout << GridLogMessage << "BENCH_STOT_SUMMARY nsteps "<<n<<" tau "<<tau
+		<< " mean|dH| "<<sumAbsDH[i]/nm<<" mean_accprob "<<sumAcc[i]/nm
+		<< " mean_dS_flow_triangle "<<sumDtri[i]/nm<<" mean_dS_flow_full "<<sumDfull[i]/nm<<" mean_dS_raw "<<sumDraw[i]/nm
+		<< " dS_flow_full_per_tau "<<sumDfull[i]/nm/tau<<" dS_flow_full_per_sec "<<sumDfull[i]/sumSec[i]
+		<< " mean_sec "<<sumSec[i]/nm<<std::endl;
+    }
+    // restore the tuned trajectory parameters
+    Integrator->Params.MDsteps = P.nsteps;
+    Integrator->Params.trajL   = P.tau;
+  }
+
   void Summary(int L,int Nt,int Ls,const Coordinate &mpi,const BenchParams &P) const
   {
     int n = secTraj.size();
@@ -1135,6 +1408,36 @@ int main (int argc, char ** argv)
     for(auto &lev : Levels){
       Mres.emplace_back(lev->Ls,Nt,P.tsrc,tmin);
     }
+    // plan H7: per-site output, and a second source at a 5-fold vertex (first non-pole row of the coupling file with
+    // exactly 5 non-zero kappa legs; the 12 icosahedron vertices are the only 5-fold sites)
+    const int srcRow = ssrc[0] + L*(ssrc[1] + L*ssrc[2]);
+    int vtxRow = -1;
+    Coordinate srcV(4);
+    std::vector<MresAccumulator> MresV;
+    if ( P.src_vertex ) {
+      for(int r=0;r<10*L*L;r++){
+	int nz = 0;
+	for(int k=0;k<6;k++){
+	  if ( File.kappa[r*6+k]!=0.0 ) nz++;
+	}
+	if ( nz==5 ) {
+	  vtxRow = r;
+	  break;
+	}
+      }
+      GRID_ASSERT(vtxRow>=0);
+      srcV = Coordinate({File.vertex[vtxRow*4+0],File.vertex[vtxRow*4+1],P.tsrc,File.vertex[vtxRow*4+2]});
+      std::cout << GridLogMessage << "BENCH_MRES_SETUP vertex source row "<<vtxRow<<" coordinate "<<srcV
+		<< " (5 non-zero kappa legs); regular source row "<<srcRow<<std::endl;
+      for(auto &lev : Levels){
+	MresV.emplace_back(lev->Ls,Nt,P.tsrc,tmin);
+	MresV.back().tag = "vertex";
+	MresV.back().local = (P.mres_local!=0);
+      }
+    }
+    for(auto &m : Mres){
+      m.local = (P.mres_local!=0);
+    }
 
     Gimpl::ColdConfiguration(pRNG,A);
     QuenchedHMC Quench(&VertexGrid,Couplings,Support,P.qsteps,P.tau);
@@ -1152,10 +1455,22 @@ int main (int argc, char ** argv)
       for(size_t i=0;i<Levels.size();i++){
 	Mres[i].Measure(*Levels[i],&VertexGrid,T,src,P,cfg);
       }
+      for(size_t i=0;i<MresV.size();i++){
+	MresV[i].Measure(*Levels[i],&VertexGrid,T,srcV,P,cfg);
+      }
       if ( cfg==0 ) HostMemoryReport(&VertexGrid,GridLogMessage,"after first propagators");
     }
     for(auto &m : Mres){
       m.Report(L,mpi_layout);
+      if ( m.local ) {
+	m.ReportLocal(File,srcRow,L,P,&VertexGrid);
+      }
+    }
+    for(auto &m : MresV){
+      m.Report(L,mpi_layout);
+      if ( m.local ) {
+	m.ReportLocal(File,vtxRow,L,P,&VertexGrid);
+      }
     }
     Quench.ReportBlocks(10);
     std::cout << GridLogMessage << "BENCH_QUENCH_SUMMARY ntraj "<<Quench.ntraj<<" acc_rate "<<(RealD)Quench.naccept/Quench.ntraj
@@ -1217,6 +1532,24 @@ int main (int argc, char ** argv)
     Quench.ReportBlocks(10);
     std::cout << GridLogMessage << "BENCH_QUENCH_SUMMARY ntraj "<<Quench.ntraj<<" acc_rate "<<(RealD)Quench.naccept/Quench.ntraj
 	      << " forced "<<Quench.nforce<<std::endl;
+  }
+
+  ///////////////////////////////////////////////////////////
+  // Trajectory-length scan (plan H6): thermalise as rhmc, then StotScan from the final configuration
+  ///////////////////////////////////////////////////////////
+  if ( P.mode == "stot" ) {
+    MobiusLevel &lev = *Levels[0];
+    Gimpl::ColdConfiguration(pRNG,A);
+    {
+      QuenchedHMC Quench(&VertexGrid,Couplings,Support,P.qsteps,P.tau);
+      Thermalise(Quench,A,sRNG,pRNG,P);
+    }
+    Dw.ImportGauge(A);
+    RhmcBenchmark R(&VertexGrid,Couplings,Support,lev,P);
+    for(int k=0;k<P.nwarm;k++){
+      R.Trajectory(A,sRNG,pRNG,false,k);
+    }
+    R.StotScan(A,sRNG,pRNG,Support,Couplings,P);
   }
 
   ///////////////////////////////////////////////////////////

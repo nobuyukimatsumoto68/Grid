@@ -180,6 +180,13 @@ Correction to the $h^2$ estimate above: $\lambda_\text{min}$ follows the wall ma
 
 - 2026-12-16 after round 2 (NM): (1) fix the light-factor range and measure spectra on RHMC configurations: `--spec-every n` (`MonitorSpectrum`, `BENCH_SPECTRUM_RHMC`, `BENCH_SPECTRUM_WARN` against each factor's window); (3) then a reversibility test for the nested-Omelyan $dH < 0$ bias. H2e / R8 (ladder {0.4}, separate level, gauge x20) is tuning, later. A lower Remez degree for the MD force than for the action: yes (later). Measure-weighted Hasenbusch masses: no.
 
+- 2026-12-18 (late): H7 bug `Coordinate orthog({t})` (size constructor) fixed at `S2xR_MobiusRHMC_bench_claude.cc:716`;
+  ML8/ML16 done: $m_\text{res}$ independent of the source distance, equal at $L = 8, 16$ for fixed $g^2 a_s$, but rising
+  x2.1 from the icosahedral vertices to the face centres on the naive mesh ($m_\text{res} \propto A_x^{1.7}$, $r \approx 0.6$).
+  ST2: $\tau = 2$ gives no significant gain (1.10 +- 0.32): keep $\tau = 1$. NM: **optK is the production geometry**;
+  H7, the L=16 spectra (R16 Remez bounds) and the M8/M16 $m_\text{res}$ scan are repeated on optK, naive kept for comparison.
+  L=16 RHMC benchmark (R16a-d) waits for the optK spectrum.
+
 ## H4: tunable MD (force) Remez degree (NM 2026-12-17: "Sure. Can we make it a tunable parameter?")
 
 Physics: the MD force may come from a cruder rational approximation than the action used in the heatbath and the accept/reject step. The integrator stays reversible and area-preserving (the force is the exact gradient of the cruder action), and the Metropolis step with the accurate action makes the chain exact (M. A. Clark and A. D. Kennedy, hep-lat/0608015; NM's overlap HMC does the same with an 11-pole force sign function). A lower MD degree means fewer shifts in the force multishift CGs (less vector work and memory per pole); the price is a larger $dH$.
@@ -193,6 +200,51 @@ Today `OneFlavourRationalRatioS2xRPseudoFermionAction` builds `MDPowerNegHalf` a
 - **H4c** (tests, batch): regression without the options = R5 (job 9273001) arguments, $dH$ identical; then R5 with `--md-degree` 10 and 8: $dH$, sec/traj, force-CG time.
   Files: `/projectnb/qfe/nmatsum/qed3_fine/submit_stageA_scc_claude.sh`.
 - Possible extension (NM's overlap): a narrowed MD window (e.g. $[2\lambda_\text{min}, \lambda_\text{max}]$); not now.
+
+## H7: residual mass vs spatial separation (NM 2026-12-18, via the Type B session; for the proposal)
+
+Definition (point source $\eta$ at sphere site $y_0$, time $t_0$; the same propagators as `--mode mres`; T. Blum et al., hep-lat/0007038):
+
+$$
+C_{PP}(x,t) = \sum_\alpha |q_\alpha(x,t)|^2, \qquad C_{J5q}(x,t) = \sum_\alpha |p_\alpha(x,t)|^2,
+\qquad
+m_\text{res}(x) = \frac{\sum_{t \in W} C_{J5q}(x,t)}{\sum_{t \in W} C_{PP}(x,t)}
+$$
+
+with $q = P_-\psi(0) + P_+\psi(L_s-1)$, $p = P_+\psi(L_s/2-1) + P_-\psi(L_s/2)$ and $W$ the plateau window $t_\text{min} \le t - t_0 \le N_t - t_\text{min}$ (as the sphere-summed estimator). The sphere sum of the numerator and denominator reproduces the existing $m_\text{res}$ up to the ratio-of-sums vs mean-of-ratios order. Geodesic distance $d(x, y_0) = \arccos(\hat r_x\cdot\hat r_{y_0})$ in units of $R$ from the coupling file's `map/position`.
+
+- Per site: jackknife over configurations. Bins in $d \in [0,\pi]$ (`--mres-bins`, default 16): mean of the per-site values in the bin, jackknife error.
+- Sources: the regular site (`--src`, default $(L/2, L/2, 0)$) and, with `--src-vertex 1`, a 5-fold icosahedral vertex found from the coupling file (the first non-pole row with exactly 5 non-zero `fermion/kappa` legs).
+- Options: `--mres-local 1`, `--src-vertex 1`, `--mres-out <prefix>`, `--mres-bins n`. Off by default: `--mode mres` unchanged.
+- Output per (Ls, source): `<prefix>_L<L>_Nt<Nt>_Ls<Ls>_<site|vertex>_sites.dat` (row, x, y, patch, $\hat r$, $d$, $m_\text{res}$, err) and `..._bins.dat`; `BENCH_MRES_LOCAL_BIN` log lines.
+- Plots (`/projectnb/qfe/nmatsum/qed3_fine/plot_mres_local_claude.py`): $m_\text{res}$ vs $d$, regular source red circles, vertex source blue squares, per-site points light and bins with errors; plus a sphere map per source. PNG and PDF, one figure per file.
+- Runs (dry-run rows, NM submits or approves): L = 8 ($N_t = 128$) and L = 16 ($N_t = 256$), $L_s$ 12 and 16, $g^2a_s = 0.4$ production-setup files (L=8: the s2xr_gen file until the exporter's arrives), quenched as M8/M16.
+  Files: `HMC/S2xR_MobiusRHMC_bench_claude.cc`, `/projectnb/qfe/nmatsum/qed3_fine/submit_stageA_scc_claude.sh`, `/projectnb/qfe/nmatsum/qed3_fine/plot_mres_local_claude.py`.
+
+## H6: trajectory length (s_tot) scan (NM 2026-12-17: fixed step size, flow time 1.0)
+
+Mirrors NM's coarse design (`qed3/src/both_3d/hasenbusch_massless_impl_plan_claude.md:459-475`, driver `test_hasenbusch_stot_claude.cu`): decorrelation per cost from single trajectories, no $\tau_\text{int}$.
+
+- `--mode stot`: thermalise (quench, then `--nwarm` forced RHMC trajectories with the tuned setup), keep the configuration $A_0$. For momentum draw $m = 0..$`--stot-momenta`$-1$ and each step count $n$ in `--stot-steps` (default 2.3.4.6): reseed the RNGs with a fixed seed per $m$ (same momenta and pseudofermions for every $n$), set `Integrator->Params` to $n$ steps and $\tau = n\,\delta t$ with the tuned $\delta t$ = `--tau`/`--nsteps` (1/3), integrate from $A_0$, record $dH$.
+- Difference from the coarse scan: the coarse scan fixed the steps and grew $\tau$; here the tuned 3 steps are at the stability edge (2 steps fail), so the step size is fixed and the cost grows with $\tau$ (NM-approved: $\tau \in \{0.67, 1.0, 1.33, 2.0\}$).
+- Decorrelation observable: the smeared gauge action after a spatial-only gradient flow to $t_\text{flow}$ = `--tflow` (1.0) in `--nflow` (100) Euler steps, as in NM's `includes/flow_claude.h`: $\theta \leftarrow \theta - \epsilon\,\partial S_\triangle/\partial\theta$ on the sphere links only (temporal links untouched). For the non-compact action $\partial S_\triangle/\partial\theta = \beta \sum_{\triangle\ni\ell} w\,\Theta$, i.e. $A_\text{sphere} \leftarrow A_\text{sphere} - \epsilon\,\beta\,$`SphereLoopSums(A_sphere, TriW)` (the triangle part of `NonCompactU1S2xRGaugeAction::deriv`). Report $|\Delta S_\triangle^\text{flow}|$ and $|\Delta S^\text{flow}|$ (full) between $A_0$ and the end of the trajectory, the unflowed $|\Delta S|$, $dH$, $\min(1, e^{-dH})$, seconds.
+- Figure of merit: $\langle|\Delta S^\text{flow}|\rangle / \tau$ (decorrelation per unit cost at fixed step size) at acceptable $\langle\min(1,e^{-dH})\rangle$.
+- Gradient flow: M. Luscher, JHEP 08 (2010) 071, arXiv:1006.4518 (here the abelian, linear case).
+  Files: `HMC/S2xR_MobiusRHMC_bench_claude.cc`, `/projectnb/qfe/nmatsum/qed3_fine/submit_stageA_scc_claude.sh`.
+
+## H5: NOT PURSUED (NM 2026-12-17: "We don't need to measure tau_int"). Kept for reference only.
+
+## (was) H5 proposal: infrared observables for tau_int (organizer suggestion 2026-12-17)
+
+Gauge-action $\tau_\text{int} \approx 1$ after thermalisation (LL1/LL2) is UV-dominated; the organizer's $\tau_\text{int} \propto L^2$ assumption is about IR modes. Candidates, per trajectory, with $\tau_\text{int}$ from the Sokal window (A. D. Sokal, Cargese lectures 1996):
+- **(a) temporal holonomy**: `NonCompactU1S2xRGaugeAction::PolyakovAngle(A)` exists (sphere-averaged sum of the flat angles). In the non-compact action the constant $A_t$ mode costs no gauge action; only the fermion determinant pins it. Also `MaxAngle`. Cost: negligible. Small driver change.
+- **(b) l=1 flux** (j_top): per time slice $\Phi_m(t) = \sum_f \theta_f\, Y_{1m}(\hat r_f)$ over the sphere triangles, i.e. the flux dipole $\sum_f \theta_f \hat r_f$, as a $t$-summed time series and a fixed-$t$ correlator. Needs triangle centres from the coupling file's vertex positions (`map/position`) and the edge-grid triangle ordering of `IcosahedralSupport::ForwardTriangles`. Medium work.
+- **(c) flowed energy density** at flow time about $R^2$: Grid's `WilsonFlow` is Cartesian SU(N) only; an S2xR non-compact flow would be new code. Large; not proposed now.
+- **(d) cheap connected correlator** at one fixed $t$ every n trajectories: reuse the m_res point-source solve (1.8 s per 4 columns at L8 Nt32, Ls 16). Small-medium.
+
+- 2026-12-17/18: H4 (MD degree) done and committed by NM (ffbaedc9). H6 s_tot scan implemented and run (ST1); 16-draw
+  rerun ST2 queued. H7 m_res vs distance implemented (uncommitted), built as a separate `_h7` binary; smoke test
+  queued; ML8/ML16 rows await NM after the smoke test and plots. MRHS stacking measured (x1.07-1.09): dropped.
 
 ## Order of work
 
