@@ -96,6 +96,7 @@ do
     mkdir -p ${dir}
 
     # seed the continuation dir from Sungwoo's latest checkpoint (copy, never overwrite)
+    echo "[$(date +%T)] ${cfgname}: listing checkpoints in ${dir} (lustre, may be slow) ..."
     have=$(ls ${dir}/${cfgname}_lat.* 2>/dev/null | wc -l)
     if [ "${have}" -eq 0 ]; then
         seed=$(ls ${srcdir}/${cfgname}_lat.* 2>/dev/null | sed 's/.*\.//' | sort -n | tail -n1)
@@ -109,6 +110,7 @@ do
     fi
 
     # pristine template + batch script into the stream dir, fill placeholders
+    echo "[$(date +%T)] ${cfgname}: ${have} checkpoints; filling XML (M5 ${m5}, MDsteps ${md}) ..."
     cp -f ${basedir}/${xml} ${dir}
     cp -f ${basedir}/${script} ${dir}
     cd ${dir}
@@ -120,6 +122,7 @@ do
     sed -i "/<MDsteps>/{s/>[0-9]*</>${md}</}" ${xml}
 
     jobname=hmc24_${betastr}_${massstr}
+    echo "[$(date +%T)] ${cfgname}: querying flux for active ${jobname} jobs (may be slow) ..."
     deps=""
     for id in $(flux jobs --filter=pending,running --no-header --format="{id.dec} {name}" 2>/dev/null | awk -v n="$jobname" '$2==n{print $1}'); do
         deps="${deps} --dependency=afterany:${id}"

@@ -16,7 +16,11 @@
 #FLUX: --exclusive
 
 Lattice="24.24.24.48"
-MpiGrid="2.2.2.4"
+# MpiGrid="2.2.2.4"
+# 2026-12-21 (plan meson_m5_per_ensemble_impl_plan_claude.md, chunk 6): node count / MPI grid from env; defaults =
+# the old 8-node layout. The launcher overrides the #FLUX -N/-n directives with flux batch -N ${NODES} -n 4*NODES.
+NODES=${NODES:-8}
+MpiGrid=${MPIGRID:-2.2.2.4}
 
 date; hostname
 export FASTLOAD_VERBOSE=1
@@ -47,7 +51,10 @@ if [ "${TIMELEFT}" -gt 0 ]; then
     echo "blocker: timeleft=${TIMELEFT}s -> DISC_DEADLINE_EPOCH=${DISC_DEADLINE_EPOCH}"
 fi
 
-flux run -N 8 --tasks-per-node=4 --verbose --exclusive --setopt=mpibind=verbose:1 \
+echo "NODES=${NODES} MPIGRID=${MpiGrid}"
+# flux run -N 8 --tasks-per-node=4 --verbose --exclusive --setopt=mpibind=verbose:1 \
+#     $APP $APPPARAMS $PARAMS
+flux run -N ${NODES} --tasks-per-node=4 --verbose --exclusive --setopt=mpibind=verbose:1 \
     $APP $APPPARAMS $PARAMS
 
 echo "--end " $(date) $(date +%s)

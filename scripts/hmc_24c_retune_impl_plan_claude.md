@@ -1,14 +1,10 @@
 # 24c HMC extension: targets + retuning before the restart -- impl plan
 
-Status (2026-12-15): Q1-Q4 decided (Sec. 8); chunk 1 (v6 binary) + chunk 2 (pdebug tune driver + summary)
-DONE; 5.1 batch 1 (9 jobs) + batch 2 (5 jobs) DONE + pulled 2026-12-15, results in Sec. 7 "5.1 batch 1 RESULT" and
-"5.1 batch 2 RESULT" (v5ref == v6base bit for bit; hbmix ADOPT at m0.01/0.05/0.1 (-9/-11/-6 %); onm10 no effect;
-ftol1e-5 reject; force tol 1e-6 gives O(0.5) solver dH at m0.01, 1e-7 +18 %/traj (NOT converged, see 5.2) -> pays only with
-fewer MD steps). 5.2 batch 1 (19 jobs) DONE + pulled 2026-12-15 16:47, Sec. 7 "5.2 batch 1 RESULT": best per stream
-m0.05 / m0.1 / m0.3 / m0.4 hbmix 10/10 (-35 / -28 % vs v6base at m0.05 / m0.1), m0.01 hbmix 12/10 (-20 %) ~ hbftol1e-7
-10/10; N_MD-independent dH part at m0.01 / m0.05 (solver, not understood); m0.4 ACTION MISMATCH SUSPECTED (plaquette
-drift 0.5803 -> 0.5791). NEXT: user GO on 5.2 batch 2 (14 jobs) + Sungwoo's m0.4 XML. No production restart before the
-tuning is done.
+Status (2026-12-15, saved): retune 5.1 + 5.2 batch 1 DONE (Sec. 7 RESULT sections); hbmix adopted; Sec. 8 Q5: sea M5 1.8
+for 24c m0.1 / m0.4 only. PRODUCTION RESTART SUBMITTED (Sec. 7 "Production restart"): f3rAnFjkxguu (m0.01, MD 12),
+f3rAnFzZMX5Z (m0.05, MD 10), f3rAnGFPELXZ (m0.1, M5 1.8, MD 16, resumes from Sungwoo's lat.4640; ours 4641-4880 archived
+to /p/lustre5/matsumoto5/conf_nc4nf1_2448_cont_archive_M5wrong/). NEXT: check the m0.1 log (resume 4640, M5 1.8); m0.1 /
+m0.4 step-size retune at M5 1.8 (user decision pending); 5.2 batch 2 on hold; m0.4 production not started; 32c M5 check.
 
 References: Hasenbusch mass preconditioning, M. Hasenbusch, Phys. Lett. B519 (2001) 177, hep-lat/0107019; nested
 (multi-timescale) integration, J. C. Sexton, D. H. Weingarten, Nucl. Phys. B380 (1992) 665; minimum-norm 2MN integrator,
@@ -633,7 +629,7 @@ Files (2026-12-15):
   (`DO_MOVE=1` moves). The stream then resumes from Sungwoo's lat.4640 at $M_5$ 1.8.
 Order: (1) archive dry run, (2) `DO_MOVE=1`, (3) `DRYRUN=1 bash run_prod24c_claude.sh`, (4) `bash run_prod24c_claude.sh`.
 MDsteps 12 / 10 for m0.01 / m0.05 are the 5.2 batch 1 best (cost per accepted traj -20 / -35 %, predicted acceptance
-0.81 / 0.92, 4-11 trajectories); m0.1 at $M_5$ 1.8 is untuned -> 16. PENDING user confirmation of the MDsteps values.
+0.81 / 0.92, 4-11 trajectories); m0.1 at $M_5$ 1.8 is untuned -> 16. CONFIRMED by the user 2026-12-15 (12 / 10 / 16).
 
 ## 8. Decisions (user 2026-12-03, via the Global organizer)
 
@@ -662,3 +658,19 @@ MDsteps 12 / 10 for m0.01 / m0.05 are the 5.2 batch 1 best (cost per accepted tr
   one 24c continuation log for the inner-CG iteration counts: `grep -h "starting inner CG with tolerance\|Converged on iteration" <one hmc_prod_* log of m0.01> | head -40`.
 - 2026-12-14: 5.1 first batch SUBMITTED by the user: 9 pdebug jobs f3qxek1FG1ef ... f3qxeqFGejU3 (8 scheduled, ETA 15-35
   min; the 9th held by pdebug's per-user node limit "max-sched-nodes-queue-limit", starts when nodes free).
+
+### Restart link 1 (2026-12-16): early stop explained + resubmit rule
+All 3 first links COMPLETED early (m0.01 / m0.05 09:03-11:00, m0.1 09:03-11:42; wall 4 h): the blocker in
+`submit_hmc_prod24c_tuolumne_claude.sh:79-98` takes the per-trajectory time as the MAX over ALL prior `hmc_prod24c_*`
+logs of the stream dir (the old v5 / MD16 / M5 1.5 jobs) x 1.2, then
+$N_\text{fit} = \lfloor (T_\text{left} - 400)/T_\text{traj} \rfloor$ rounded DOWN to saveInterval (2 / 4 / 20). Observed
+12 / 32 / 40 trajectories (m0.1: 40 = the saveInterval-20 rounding). New s/traj: m0.01 585, m0.05 217, m0.1 240.
+Fix without code change: per-stream `TPT_OVERRIDE` (the driver passes one value to all streams, so use `ONLY=<idx>`):
+`TPT_OVERRIDE=650 ONLY=0`, `TPT_OVERRIDE=240 ONLY=1`, `TPT_OVERRIDE=265 ONLY=2` -> 20 / 56 / 40 trajectories per 4-h link
+(m0.1 stays 40 because of saveInterval 20; `WALL=300m WALL_SECONDS=18000` would give 60 if pbatch allows 5 h).
+Each driver call queues ONE link behind the active same-name jobs, so k calls = k chained links. Links to the targets
+(1516 / 4272 / 8300) from ~896 / ~2440 / 4680: ~31 / ~33 / ~91. Check script: `Grid/scripts/check_restart24c_claude.sh`.
+2026-12-16: m0.1 action CONFIRMED (XML: commented ORIGINAL 1.5 + active <M5>1.8</M5>; plaquette lat.4640 0.5690580,
+4660 0.5691877, 4680 0.5688975 = Sungwoo's level). RESUBMITTED 3 chains x 6 links (TPT_OVERRIDE 650 / 240 / 265): heads
+f3rLigmbJWsH, f3rLiiJ2ufvP, f3rLj5YwzQco + 15 dependent links. `run_prod24c_claude.sh` now prints timestamped progress
+lines (lustre listing, XML fill, flux query) -- the "stuck" was the slow lustre ls / flux jobs query.

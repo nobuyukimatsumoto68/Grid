@@ -10,7 +10,7 @@ TOP=/p/lustre5/matsumoto5/conf_nc4nf1_2448_cont
 for cfg in conf_nc4nf1_2448_b10p800_m0p0100 conf_nc4nf1_2448_b10p840_m0p0500 conf_nc4nf1_2448_b10p865_m0p1000; do
     d=${TOP}/${cfg}
     echo "=================== ${cfg}"
-    echo "XML: $(grep -hoE '<M5>[^<]*</M5>|<MDsteps>[^<]*</MDsteps>' ${d}/ip_hmc_mobius_24c_claude.xml | paste -sd' ')"
+    echo "XML (comments stripped): $(sed 's/<!--.*-->//' ${d}/ip_hmc_mobius_24c_claude.xml | grep -hoE '<M5>[^<]*</M5>|<MDsteps>[^<]*</MDsteps>' | paste -sd' ')"
     echo "latest checkpoint: $(ls ${d}/${cfg}_lat.* 2>/dev/null | sed 's/.*\.//' | sort -n | tail -n1)"
     for f in $(ls -tr ${d}/hmc_prod24c_* 2>/dev/null | tail -n 3); do
         echo "--- $(basename ${f})"
