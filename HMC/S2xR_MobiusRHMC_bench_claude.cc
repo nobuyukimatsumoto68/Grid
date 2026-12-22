@@ -160,6 +160,10 @@ struct BenchParams {
   int   src_vertex = 0;
   int   mres_bins  = 16;
   std::string mres_out = "mres_local";
+  // --mode iotest (production I/O check, plan P1): Grid's BinaryHmcCheckpointer calls on the vertex-grid field
+  std::string io_file = "";   // file prefix: <io_file>.lat (gauge), .rng (RNG), .x1 (field drawn after the RNG save)
+  int   io_write = 0;
+  int   io_read  = 0;
 
   void Parse(int argc,char **argv)
   {
@@ -233,10 +237,18 @@ struct BenchParams {
     getI("--src-vertex",src_vertex);
     getI("--mres-bins",mres_bins);
     if ( has("--mres-out") ) mres_out = str("--mres-out");
+    if ( has("--io-file") ) io_file = str("--io-file");
+    getI("--io-write",io_write);
+    getI("--io-read",io_read);
     GRID_ASSERT(LsList.size()>0);
     // GRID_ASSERT((mode=="setup")||(mode=="mres")||(mode=="rhmc"));
     // GRID_ASSERT((mode=="setup")||(mode=="mres")||(mode=="rhmc")||(mode=="spectrum"));
-    GRID_ASSERT((mode=="setup")||(mode=="mres")||(mode=="rhmc")||(mode=="spectrum")||(mode=="stot"));
+    // GRID_ASSERT((mode=="setup")||(mode=="mres")||(mode=="rhmc")||(mode=="spectrum")||(mode=="stot"));
+    GRID_ASSERT((mode=="setup")||(mode=="mres")||(mode=="rhmc")||(mode=="spectrum")||(mode=="stot")||(mode=="iotest"));
+    if ( mode=="iotest" ) {
+      GRID_ASSERT(io_file.size()>0);
+      GRID_ASSERT(io_write||io_read);
+    }
     // Hasenbusch masses strictly increasing inside (mass,1)
     RealD below = mass;
     for(auto h : hbMasses){
@@ -928,6 +940,115 @@ struct FactorInfo {
 };
 
 ////////////////////////////////////////////////////////////////////////////////////////
+// --mode iotest (plan P1, HMC/S2xR_production_io_gauss_impl_plan_claude.md): can Grid's existing checkpoint path
+// be reused for the vertex-grid gauge field? Same calls as Grid/qcd/hmc/checkpointers/BinaryCheckpointer.h:
+// BinaryIO::writeLatticeObject / readLatticeObject with BinarySimple(Un)Munger in IEEE64BIG, and
+// BinaryIO::writeRNG / readRNG. The vertex grid stores the two pole sites beyond the L x L x Nt x 10 hypercuboid,
+// so the read field is compared with the in-memory one on all sites AND separately on the poles (peekPole).
+// The RNG check draws a field after the save (written as <io_file>.x1) and again after the restore.
+// Write and read may run with different --mpi layouts (decomposition independence).
+////////////////////////////////////////////////////////////////////////////////////////
+static bool IoFileExists(const std::string &f)
+{
+  std::ifstream in(f);
+  return in.good();
+}
+
+// max over t and both poles of |a - b| (b = 0: pole norm)
+static RealD IoPoleMaxDiff(const Field &A,const Field &B,int Nt)
+{
+  typedef Field::scalar_object sobj;
+  RealD maxd = 0.0;
+  for(int t=0;t<Nt;t++){
+    Coordinate orthog(1);
+    orthog[0] = t;
+    for(int ns=0;ns<2;ns++){
+      NorthSouth pole = (ns==0) ? South : North;
+      sobj a;
+      sobj b;
+      peekPole(a,A,orthog,pole);
+      peekPole(b,B,orthog,pole);
+      sobj d = a-b;
+      RealD dd = std::sqrt(real(TensorRemove(innerProduct(d,d))));
+      maxd = std::max(maxd,dd);
+    }
+  }
+  return maxd;
+}
+
+static void IoReport(const std::string &what,const Field &ref,const Field &got,int Nt)
+{
+  Field D(ref.Grid());
+  Field Z(ref.Grid());
+  D = ref-got;
+  Z = Zero();
+  RealD rel   = std::sqrt(norm2(D)/norm2(ref));
+  RealD pdiff = IoPoleMaxDiff(ref,got,Nt);
+  RealD pnorm = IoPoleMaxDiff(ref,Z,Nt);
+  std::cout << GridLogMessage << "BENCH_IO_RESULT "<<what<<" rel_diff_all_sites "<<rel<<" pole_max_diff "<<pdiff
+	    << " pole_max_norm "<<pnorm<<" "<<(((rel==0.0)&&(pdiff==0.0)) ? "PASS" : "FAIL")<<std::endl;
+}
+
+static void IoTest(Field &A,GridSerialRNG &sRNG,GridParallelRNG &pRNG,GridBase *VertexGrid,int Nt,const BenchParams &P)
+{
+  typedef Field::vector_object vobj;
+  typedef vobj::scalar_object sobj;
+  typedef sobj::DoublePrecision sobj_double;
+
+  std::string fileU = P.io_file+".lat";
+  std::string fileR = P.io_file+".rng";
+  std::string fileX = P.io_file+".x1";
+  std::string format = "IEEE64BIG";
+  uint32_t nersc_csum;
+  uint32_t scidac_csuma;
+  uint32_t scidac_csumb;
+  Field Z(VertexGrid);
+  Z = Zero();
+  std::cout << GridLogMessage << "BENCH_IO field norm2 "<<norm2(A)<<" pole_max_norm "<<IoPoleMaxDiff(A,Z,Nt)
+	    << " gSites "<<VertexGrid->gSites()<<std::endl;
+
+  if ( P.io_write ) {
+    // never overwrite an existing file
+    GRID_ASSERT(!IoFileExists(fileU));
+    GRID_ASSERT(!IoFileExists(fileR));
+    GRID_ASSERT(!IoFileExists(fileX));
+    BinarySimpleUnmunger<sobj_double,sobj> unmunge;
+    BinaryIO::writeRNG(sRNG,pRNG,fileR,0,nersc_csum,scidac_csuma,scidac_csumb);
+    std::cout << GridLogMessage << "BENCH_IO wrote RNG "<<fileR<<" csum "<<std::hex<<nersc_csum<<"/"<<scidac_csuma<<"/"<<scidac_csumb<<std::dec<<std::endl;
+    BinaryIO::writeLatticeObject<vobj,sobj_double>(A,fileU,unmunge,0,format,nersc_csum,scidac_csuma,scidac_csumb);
+    std::cout << GridLogMessage << "BENCH_IO wrote gauge "<<fileU<<" csum "<<std::hex<<nersc_csum<<"/"<<scidac_csuma<<"/"<<scidac_csumb<<std::dec<<std::endl;
+    Field X1(VertexGrid);
+    gaussian(pRNG,X1);
+    RealD xs;
+    random(sRNG,xs);
+    std::cout << GridLogMessage << "BENCH_IO drawn after RNG save: norm2 "<<norm2(X1)<<" serial sample "<<std::setprecision(16)<<xs<<std::endl;
+    BinaryIO::writeLatticeObject<vobj,sobj_double>(X1,fileX,unmunge,0,format,nersc_csum,scidac_csuma,scidac_csumb);
+    std::cout << GridLogMessage << "BENCH_IO wrote x1 "<<fileX<<std::endl;
+  }
+
+  if ( P.io_read ) {
+    BinarySimpleMunger<sobj_double,sobj> munge;
+    Field B(VertexGrid);
+    B = Zero();
+    BinaryIO::readLatticeObject<vobj,sobj_double>(B,fileU,munge,0,format,nersc_csum,scidac_csuma,scidac_csumb);
+    std::cout << GridLogMessage << "BENCH_IO read gauge "<<fileU<<" csum "<<std::hex<<nersc_csum<<"/"<<scidac_csuma<<"/"<<scidac_csumb<<std::dec
+	      << " norm2 "<<norm2(B)<<std::endl;
+    IoReport("gauge",A,B,Nt);
+
+    BinaryIO::readRNG(sRNG,pRNG,fileR,0,nersc_csum,scidac_csuma,scidac_csumb);
+    Field X2(VertexGrid);
+    gaussian(pRNG,X2);
+    RealD xs;
+    random(sRNG,xs);
+    std::cout << GridLogMessage << "BENCH_IO drawn after RNG restore: norm2 "<<norm2(X2)<<" serial sample "<<std::setprecision(16)<<xs<<std::endl;
+    Field X1(VertexGrid);
+    X1 = Zero();
+    BinaryIO::readLatticeObject<vobj,sobj_double>(X1,fileX,munge,0,format,nersc_csum,scidac_csuma,scidac_csumb);
+    IoReport("rng",X1,X2,Nt);
+  }
+}
+
+////////////////////////////////////////////////////////////////////////////////////////
 // Spectrum monitor on the evolving RHMC configuration (--spec-every, plan H2c): lambda_min / lambda_max of every
 // chain operator, checked against the Remez window [lo_k, hi_k] of each factor k that uses it (operator k is the
 // denominator of factor k and the numerator of factor k-1). The approximation is only valid inside the window;
@@ -1385,6 +1506,13 @@ int main (int argc, char ** argv)
 	      << " sec_per_MdagM "<<sec<<" sites5D_per_sec "<<(RealD)lev->Grid5.gSites()/sec<<std::endl;
   }
   HostMemoryReport(&VertexGrid,GridLogMessage,"after MdagM timing");
+
+  if ( P.mode == "iotest" ) {
+    IoTest(A,sRNG,pRNG,&VertexGrid,Nt,P);
+    std::cout << GridLogMessage << "BENCH_DONE iotest" << std::endl;
+    Grid_finalize();
+    return 0;
+  }
 
   ///////////////////////////////////////////////////////////
   // Stage A: m_res on quenched configurations, every Ls on the same configurations (C2)
