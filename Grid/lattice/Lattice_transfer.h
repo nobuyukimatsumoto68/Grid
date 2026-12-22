@@ -1169,6 +1169,61 @@ void Replicate(const Lattice<vobj> &coarse,Lattice<vobj> & fine)
 
 }
 
+////////////////////////////////////////////////////////////////////////////////////////////////////////
+// Icosahedral vertex grids store the pole sites as extra outer sites oidx >= CartesianOsites(), after the
+// hypercuboid (a south block, then a north block, each indexed lexicographically over the flat dimensions as in
+// PoleIdxForOcoor). Lexicographic::CoorFromIndex wraps the last coordinate, so oCoorFromOindex maps pole osite
+// CartesianOsites()+k onto hypercuboid osite k: in the lexicographic arrays below pole and patch-0 sites then
+// shared a slot, and vertex-grid fields were corrupted on write and on read (BinaryIO, checkpointers).
+// This gives a pole lane its own slot after the hypercuboid:
+//   slot = V_cart + n_pole V_flat + lex_flat ,
+// V_cart = prod(_ldimensions), n_pole = 0 (south) / 1 (north), V_flat = prod of _ldimensions over the flat
+// dimensions, lex_flat = lexicographic index of the lane's local flat coordinates. lSites() already counts
+// these slots. Flat dimensions: all but the two sphere dimensions and the patch dimension (isFlatDimension).
+////////////////////////////////////////////////////////////////////////////////////////////////////////
+inline int64_t IcosahedralPoleLexIndex(GridBase *grid,int64_t oidx,const Coordinate &icoor)
+{
+  const int nd      = grid->Nd();
+  const int leading = grid->IcosahedralLeadingFlatDimensions();
+  Coordinate rflat;
+  Coordinate lflat;
+  std::vector<int> flatdims;
+  int64_t vcart = 1;
+  for(int d=0;d<nd;d++){
+    vcart *= grid->_ldimensions[d];
+    if ( (d!=leading) && (d!=leading+1) && (d!=nd-1) ) {
+      rflat.push_back(grid->_rdimensions[d]);
+      lflat.push_back(grid->_ldimensions[d]);
+      flatdims.push_back(d);
+    }
+  }
+  int64_t vflat = 1;
+  for(int f=0;f<(int)lflat.size();f++){
+    vflat *= lflat[f];
+  }
+
+  int npole;
+  int64_t p;
+  if ( grid->ownsSouthPole() && (oidx>=grid->SouthPoleOsite()) && (oidx<grid->SouthPoleOsite()+grid->SouthPoleOsites()) ) {
+    npole = 0;
+    p = oidx-grid->SouthPoleOsite();
+  } else {
+    GRID_ASSERT(grid->ownsNorthPole() && (oidx>=grid->NorthPoleOsite()) && (oidx<grid->NorthPoleOsite()+grid->NorthPoleOsites()));
+    npole = 1;
+    p = oidx-grid->NorthPoleOsite();
+  }
+
+  Coordinate oflat;
+  Lexicographic::CoorFromIndex(oflat,p,rflat);
+  Coordinate cflat(rflat.size());
+  for(int f=0;f<(int)rflat.size();f++){
+    cflat[f] = oflat[f] + rflat[f]*icoor[flatdims[f]];
+  }
+  int64_t lexflat;
+  Lexicographic::IndexFromCoor(cflat,lexflat,lflat);
+  return vcart + npole*vflat + lexflat;
+}
+
 //Copy SIMD-vectorized lattice to array of scalar objects in lexicographic order
 template<typename vobj, typename sobj>
 typename std::enable_if<isSIMDvectorized<vobj>::value && !isSIMDvectorized<sobj>::value, void>::type 
@@ -1200,15 +1255,25 @@ unvectorizeToLexOrdArray(std::vector<sobj> &out, const Lattice<vobj> &in)
     in_grid->oCoorFromOindex(in_ocoor, in_oidx);
 
     Coordinate lcoor(in_grid->Nd());
-      
+    // icosahedral vertex grid: the pole osites get their own slots after the hypercuboid (IcosahedralPoleLexIndex)
+    const bool pole = in_grid->isIcosahedralVertex() && (in_oidx >= in_grid->CartesianOsites());
+
     for(int lane=0; lane < in_nsimd; lane++){
 
-      for(int mu=0;mu<ndim;mu++){
-	lcoor[mu] = in_ocoor[mu] + in_grid->_rdimensions[mu]*in_icoor[lane][mu];
-      }
-
+      // for(int mu=0;mu<ndim;mu++){
+      // 	lcoor[mu] = in_ocoor[mu] + in_grid->_rdimensions[mu]*in_icoor[lane][mu];
+      // }
+      // int lex;
+      // Lexicographic::IndexFromCoor(lcoor, lex, in_grid->_ldimensions);
       int lex;
-      Lexicographic::IndexFromCoor(lcoor, lex, in_grid->_ldimensions);
+      if ( pole ) {
+	lex = (int)IcosahedralPoleLexIndex(in_grid,in_oidx,in_icoor[lane]);
+      } else {
+	for(int mu=0;mu<ndim;mu++){
+	  lcoor[mu] = in_ocoor[mu] + in_grid->_rdimensions[mu]*in_icoor[lane][mu];
+	}
+	Lexicographic::IndexFromCoor(lcoor, lex, in_grid->_ldimensions);
+      }
       GRID_ASSERT(lex < out.size());
       out_ptrs[lane] = &out[lex];
     }
@@ -1292,15 +1357,26 @@ vectorizeFromLexOrdArray( std::vector<sobj> &in, Lattice<vobj> &out)
     Coordinate ocoor(ndim);
     Coordinate lcoor(ndim);
     grid->oCoorFromOindex(ocoor, oidx);
-      
+    // icosahedral vertex grid: the pole osites read their own slots after the hypercuboid (IcosahedralPoleLexIndex)
+    const bool pole = grid->isIcosahedralVertex() && (oidx >= grid->CartesianOsites());
+
     for(int lane=0; lane < nsimd; lane++){
 
-      for(int mu=0;mu<ndim;mu++){
-	lcoor[mu] = ocoor[mu] + grid->_rdimensions[mu]*icoor[lane][mu];
-      }
-
+      // for(int mu=0;mu<ndim;mu++){
+      // 	lcoor[mu] = ocoor[mu] + grid->_rdimensions[mu]*icoor[lane][mu];
+      // }
+      // int lex;
+      // Lexicographic::IndexFromCoor(lcoor, lex, grid->_ldimensions);
       int lex;
-      Lexicographic::IndexFromCoor(lcoor, lex, grid->_ldimensions);
+      if ( pole ) {
+	lex = (int)IcosahedralPoleLexIndex(grid,oidx,icoor[lane]);
+      } else {
+	for(int mu=0;mu<ndim;mu++){
+	  lcoor[mu] = ocoor[mu] + grid->_rdimensions[mu]*icoor[lane][mu];
+	}
+	Lexicographic::IndexFromCoor(lcoor, lex, grid->_ldimensions);
+      }
+      GRID_ASSERT(lex < in.size());
       ptrs[lane] = &in[lex];
     }
     
