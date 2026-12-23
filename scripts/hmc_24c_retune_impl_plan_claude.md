@@ -674,3 +674,9 @@ Each driver call queues ONE link behind the active same-name jobs, so k calls = 
 4660 0.5691877, 4680 0.5688975 = Sungwoo's level). RESUBMITTED 3 chains x 6 links (TPT_OVERRIDE 650 / 240 / 265): heads
 f3rLigmbJWsH, f3rLiiJ2ufvP, f3rLj5YwzQco + 15 dependent links. `run_prod24c_claude.sh` now prints timestamped progress
 lines (lustre listing, XML fill, flux query) -- the "stuck" was the slow lustre ls / flux jobs query.
+2026-12-21 (saved): chains at links 5-6 + user top-ups 6 links per stream (ids in memory project_24c_m04_sea_m5.md);
+open: m0.05 MD10 vs MD8, m0.1 / m0.4 retune at M5 1.8, m0.01 MD12 acceptance check.
+2026-12-23 (user GO): `Grid/scripts/topup_hmc24c_claude.sh` -- per stream latest / pending hmc24_* / per_link (blocker
+formula) -> need = ceil((target - latest)/per_link) - pending + MARGIN (2), capped MAXNEW (10); DRYRUN=1 default;
+M01_5H=1 for 5-h m0.1 links; calls run_prod24c_claude.sh; no cancels / rm. Tested locally with a fake stream dir +
+fake flux + stub driver (dry run, M01_5H, DRYRUN=0 with MAXNEW=2, at-target -> 0).
