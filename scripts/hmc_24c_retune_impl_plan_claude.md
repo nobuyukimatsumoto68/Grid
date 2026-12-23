@@ -680,3 +680,4 @@ open: m0.05 MD10 vs MD8, m0.1 / m0.4 retune at M5 1.8, m0.01 MD12 acceptance che
 formula) -> need = ceil((target - latest)/per_link) - pending + MARGIN (2), capped MAXNEW (10); DRYRUN=1 default;
 M01_5H=1 for 5-h m0.1 links; calls run_prod24c_claude.sh; no cancels / rm. Tested locally with a fake stream dir +
 fake flux + stub driver (dry run, M01_5H, DRYRUN=0 with MAXNEW=2, at-target -> 0).
+2026-12-23: topup_hmc24c_claude.sh now caps TOTAL pending + running per stream: MAXPENDING (default 3), to_queue = min(need, MAXPENDING - pending, MAXNEW), floored 0 (user: short chains, step by step). Tested (5 pending -> 0; pending 1/0/2 -> 2/3/1).

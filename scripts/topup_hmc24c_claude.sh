@@ -7,7 +7,9 @@
 #   pending  = flux jobs (pending + running) named hmc24_<betastr>_<massstr> (the running one counts as a full link)
 #   per_link = trajectories one link runs, mirroring the blocker of submit_hmc_prod24c_tuolumne_claude.sh:
 #              floor((WALL_SECONDS - 400) / TPT), rounded DOWN to saveInterval
-#   need     = ceil((target - latest) / per_link) - pending + MARGIN, clipped to [0, MAXNEW]; 0 if latest >= target
+#   need     = ceil((target - latest) / per_link) - pending + MARGIN, floored at 0; 0 if latest >= target
+#   to_queue = min(need, MAXPENDING - pending, MAXNEW), floored at 0   (2026-12-23 user: short chains, step by step;
+#              MAXPENDING caps the TOTAL pending + running links per stream, default 3)
 # then calls run_prod24c_claude.sh need times per stream (each call queues one link behind the pending same-name jobs).
 # Re-running is safe: links queued earlier count as pending. Never cancels jobs, never deletes files.
 #
@@ -15,14 +17,16 @@
 #   bash topup_hmc24c_claude.sh                 # DRY RUN (default): table only
 #   DRYRUN=0 bash topup_hmc24c_claude.sh        # queue the links
 #   M01_5H=1 ...                                # m0.1 links with WALL=300m / WALL_SECONDS=18000 (60 traj per link)
-#   MARGIN=2 MAXNEW=10 ONLY_STREAMS="0 1 2"     # defaults; ONLY_STREAMS selects streams by index
+#   MAXPENDING=3 MARGIN=2 MAXNEW=10 ONLY_STREAMS="0 1 2"   # defaults; MAXPENDING = max pending + running links per
+#                                                          # stream after this call; ONLY_STREAMS selects by index
 # Test hooks: TOPDIR (stream top dir), RUN_PROD (driver path), FLUX (flux command).
 
 set -u
 
 DRYRUN=${DRYRUN:-1}
 MARGIN=${MARGIN:-2}
-MAXNEW=${MAXNEW:-10}
+MAXNEW=${MAXNEW:-10}         # secondary cap per call
+MAXPENDING=${MAXPENDING:-3}  # primary cap: total pending + running links per stream (user 2026-12-23)
 M01_5H=${M01_5H:-0}
 ONLY_STREAMS=${ONLY_STREAMS:-"0 1 2"}
 TOPDIR=${TOPDIR:-/p/lustre5/matsumoto5/conf_nc4nf1_2448_cont}
@@ -45,7 +49,7 @@ fi
 echo "[$(date +%T)] querying ${FLUX} jobs (may be slow) ..."
 jobnames=$(${FLUX} jobs --filter=pending,running --no-header --format="{name}" 2>/dev/null)
 
-printf "%-26s %7s %7s %8s %9s %6s %8s\n" "stream" "latest" "target" "pending" "per_link" "need" "to_queue"
+printf "%-34s %7s %7s %8s %10s %9s %6s %8s\n" "stream" "latest" "target" "pending" "maxpending" "per_link" "need" "to_queue"
 plan=""
 for j in ${ONLY_STREAMS}; do
     cfg=conf_nc4nf1_2448_b${betastrs[$j]}_m${massstrs[$j]}
@@ -79,13 +83,16 @@ for j in ${ONLY_STREAMS}; do
     fi
     [ "${need}" -lt 0 ] && need=0
     toq=${need}
+    room=$(( MAXPENDING - pending ))
+    [ "${toq}" -gt "${room}" ] && toq=${room}
     [ "${toq}" -gt "${MAXNEW}" ] && toq=${MAXNEW}
-    printf "%-26s %7d %7d %8d %9d %6d %8d %s\n" "${cfg}" "${latest}" "${target}" "${pending}" "${per_link}" "${need}" "${toq}" "${wallenv}"
+    [ "${toq}" -lt 0 ] && toq=0
+    printf "%-34s %7d %7d %8d %10d %9d %6d %8d %s\n" "${cfg}" "${latest}" "${target}" "${pending}" "${MAXPENDING}" "${per_link}" "${need}" "${toq}" "${wallenv}"
     plan="${plan} ${j}:${toq}"
 done
 
 if [ "${DRYRUN}" = "1" ]; then
-    echo "DRY RUN: nothing queued (DRYRUN=0 to queue; MARGIN=${MARGIN} MAXNEW=${MAXNEW} M01_5H=${M01_5H})"
+    echo "DRY RUN: nothing queued (DRYRUN=0 to queue; MAXPENDING=${MAXPENDING} MARGIN=${MARGIN} MAXNEW=${MAXNEW} M01_5H=${M01_5H})"
     exit 0
 fi
 
