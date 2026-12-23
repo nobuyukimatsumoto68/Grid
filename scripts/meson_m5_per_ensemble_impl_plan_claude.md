@@ -117,6 +117,8 @@ Connected h5 go to the same new dirs, as now. Downstream, the analysis (pull scr
   - link 1: m0.1 6 cfgs per hit (2032-2105 s), m0.4 11-12 cfgs (1009-1114 s), `# M5 = 1.8` everywhere, no hangs;
   - link plan 30/29/33/21 = 113 links;
   - top up B=3 when a chain has one pending link left (commands doc Sec. 5 update).
+- 2026-12-23: `topup_m5_subchains_claude.sh` written (user GO). Dry run default, GO=1; need = ceil(left/rate)+SPARE-pending, cap MAXNEW=3; ONLYPART filter; submits only via the launchers. Mock-tested: dry table, pending counts, DONE part, partial config (3/10 files) not counted, GO path through the launcher, uncapped formula, over-pending clip to 0. Commands doc Sec. 8.8.
+- 12-23 counts (user): m0.1 hit0 32/68, 20/56, 19/56; hit1 34/65, 21/52, 18/52; m0.4 hit0 70/145, 38/120, 36/120; hit1 69/97, 29/73, 44/72. 5 short links (f3sV46BJcEf9, f3sV3vdSpYTR, f3sUbgpmLnfy, f3sUc7kT8T8j, f3sV5PFyShD1) under investigation (read-only check given).
 - Chunk 5 PENDING (after the data): analysis switch to the `_M5p1800` dirs (TAGS, loop-cache names, hit-suffix parsing `_M5p1800_hit1` in `run_disc_pipeline_claude.sh` / `meson_CminusD_h5_claude.py`).
 
 ## Chunk 5 design (2026-12-16, data pulled: conn complete 183/450; disc 6/6/12/12 so far)
@@ -138,6 +140,14 @@ STATUS 2026-12-21: APPROVED by the user (4 nodes MPI 2.2.2.2, 4 h, K = 3 sub-cha
 - `check_m5_subchains_claude.sh` (new).
 - Commands, ranges and checks: `meson_m5_submit_commands_claude.md` Sec. 8.
 - The user cancelled all 16 queued 8-node jobs. NOT yet submitted; the 8.1 empty-grep check comes first.
+- 2026-12-21 SUBMITTED by the user (code Grid e192992b, pulled on tuo): 36 jobs = 12 sub-chain heads (S) + 24 dependent; no 8-node disc job left.
+  - Heads: m0.1 hit0 `f3sNgQ7gKM59 f3sNgSKyDCTq f3sNgUbs9Jb9`; m0.4 hit0 `f3sNgWnBt7HH f3sNgYwJwVjD f3sNgbArUjvo`; hit1 `f3sNgdLzqdeX f3sNgfV6bWpf f3sNghfKQNPR f3sNgjrV4mNw f3sNgn2bwfpK f3sNgpDEUKtb`.
+  - NEXT: `check_m5_subchains_claude.sh` paste -> real 4-node s/cfg -> DISC_TPT + link counts; top-ups per Sec. 8.4.
+- 2026-12-22 first 4-node links:
+  - m0.1 2390-2590 s/cfg, m0.4 1310-1540 (4 nodes ~40% fewer node-h per cfg than 8).
+  - Top-up DISC_TPT -> 2900 / 1700 (5 / 9 cfgs per link); queued links keep 4600/2400 (harmless, they end early). About 100 more links, ~1,700 node-h (commands Sec. 8.5).
+  - Possible hangs: `f3sNgUbs9Jb9` (m0.1 hit0 p3, 3 cfgs in 3.9 h) and `f3sNgbArUjvo` (m0.4 hit0 p3, 5 cfgs in 3.9 h); read-only log check sent, to go into hangs_tuo_claude.md if confirmed.
+  - The check script now lists truncated traces (size != 10619328).
 Status: link 1-2 done per chain (m0.1 12 cfgs/hit, m0.4 24); link 3 (`f3rHxFfetcA3`, `f3rHxHmQFdQT`, `f3rHxKaManWK`, `f3rHxPWieAB1`) in S since 12-16 17:40, while the 2-node HMC links run.
 Left: m0.1 hit0 168, hit1 157; m0.4 hit0 361, hit1 218 cfgs, about 2,800 node-h at the 8-node rate.
 

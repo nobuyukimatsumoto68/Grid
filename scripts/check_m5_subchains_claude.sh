@@ -46,6 +46,13 @@ echo "${RANGES}" | while read -r dir part cmin cmax; do
     printf "  %-46s p%s [%5s,%5s)  %4s / %4s\n" "${dir}" "${part}" "${cmin}" "${cmax}" "${n_done}" "${n_in}"
 done
 
+# 2026-12-22: a job killed at the wall while writing could leave a truncated trace that still counts as "done"
+# (all 10 files exist). Every complete 24c trace is 10619328 bytes; list any other size (should print nothing).
+echo "==== traces with a wrong size (expected 10619328 bytes; must be empty) ===="
+for d in ${OBS}/obs_nc4nf1_2448_b1*_M5p1800*; do
+    find ${d} -maxdepth 1 -name 'traces.*.*' ! -size 10619328c -printf "  %p %s bytes\n"
+done
+
 echo "==== active jobs ===="
 flux jobs --filter=pending,running --no-header --format="{id.f58} {name} {status_abbrev} {runtime!F}" 2>/dev/null | grep "M5p1800"
 
