@@ -8,6 +8,8 @@
 #   left    = in-range - done
 #   pending = active (pending or running) flux jobs named exactly discmp[_hit1]_<ens>_M5p1800_p<k>
 #   need    = ceil(left / rate) + SPARE - pending, clipped to [0, MAXNEW]; 0 if left = 0
+#   2026-12-23 (user: chains must stay SHORT, step-by-step): additionally need <= MAXPENDING - pending, i.e. the TOTAL
+#   pending+running links per part never exceeds MAXPENDING (default 2). Rerun after links finish to step forward.
 #             rate = cfgs per 4 h 4-node link: 5 (m0.1, DISC_TPT 2900) / 9 (m0.4, DISC_TPT 1700)
 # A running link counts as pending but its configs are not yet done -> need is slightly conservative (SPARE covers).
 # Submits ONLY through the existing launchers (run_disc_mixedprec_tuo_claude.sh / run_disc_hit_mixedprec_tuo_claude.sh,
@@ -17,7 +19,7 @@
 #   bash topup_m5_subchains_claude.sh                          # DRY RUN: table only
 #   GO=1 bash topup_m5_subchains_claude.sh                     # submit
 #   ONLYPART=m0.4_hit1_p2 bash topup_m5_subchains_claude.sh    # one part (names as in the table)
-#   knobs: SPARE (default 1), MAXNEW (default 3), OBS (default /p/lustre5/matsumoto5/obs_nc4nf1_2448)
+#   knobs: SPARE (default 1), MAXPENDING (default 2), MAXNEW (default 3), OBS (default /p/lustre5/matsumoto5/obs_nc4nf1_2448)
 # Log -> topup_m5_subchains_claude.log next to this script (appended).
 
 set -u
@@ -25,6 +27,7 @@ set -u
 GO=${GO:-0}
 SPARE=${SPARE:-1}
 MAXNEW=${MAXNEW:-3}
+MAXPENDING=${MAXPENDING:-2}
 ONLYPART=${ONLYPART:-}
 OBS=${OBS:-/p/lustre5/matsumoto5/obs_nc4nf1_2448}
 SCRIPTDIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -67,9 +70,9 @@ count_done() {
 }
 
 {
-  echo "############ topup_m5_subchains_claude.sh  $(date)  GO=${GO} SPARE=${SPARE} MAXNEW=${MAXNEW} ONLYPART=${ONLYPART:-all} ############"
+  echo "############ topup_m5_subchains_claude.sh  $(date)  GO=${GO} SPARE=${SPARE} MAXPENDING=${MAXPENDING} MAXNEW=${MAXNEW} ONLYPART=${ONLYPART:-all} ############"
   ACTIVE=$(flux jobs --filter=pending,running --no-header --format='{name}' 2>/dev/null)
-  printf "  %-14s %13s %5s %8s %5s %7s\n" part done/inrange left pending need action
+  printf "  %-14s %13s %5s %8s %6s %5s %7s\n" part done/inrange left pending maxpnd need action
   total=0
   SUBMIT=""
   while read -r name launcher only dir k cmin cmax rate tpt jbase; do
@@ -92,13 +95,20 @@ count_done() {
       if [ ${need} -gt ${MAXNEW} ]; then
           need=${MAXNEW}
       fi
+      # total pending per part <= MAXPENDING (short chains)
+      if [ ${need} -gt $(( MAXPENDING - pending )) ]; then
+          need=$(( MAXPENDING - pending ))
+      fi
+      if [ ${need} -lt 0 ]; then
+          need=0
+      fi
       action="none"
       if [ ${left} -eq 0 ]; then
           action="DONE"
       elif [ ${need} -gt 0 ]; then
           action="+${need}"
       fi
-      printf "  %-14s %6s/%-6s %5s %8s %5s %7s\n" "${name}" "${done_n}" "${inrange}" "${left}" "${pending}" "${need}" "${action}"
+      printf "  %-14s %6s/%-6s %5s %8s %6s %5s %7s\n" "${name}" "${done_n}" "${inrange}" "${left}" "${pending}" "${MAXPENDING}" "${need}" "${action}"
       total=$(( total + need ))
       if [ ${need} -gt 0 ]; then
           SUBMIT="${SUBMIT}${name} ${launcher} ${only} ${k} ${cmin} ${cmax} ${tpt} ${need}

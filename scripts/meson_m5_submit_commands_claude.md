@@ -239,3 +239,7 @@ SPARE=1 MAXNEW=3 (defaults)                                # knobs
 - With GO=1 it calls the existing launchers (NODES=4, WALL=240m, DISC_TPT 2900 / 1700, the part's range). The new links chain behind each part's tail; the guard applies.
 - No cancels, no rm. Log: `topup_m5_subchains_claude.log` (appended).
 - Run it after each `check_m5_subchains_claude.sh` (it does not check trace sizes; the check script does). Rerunning with nothing new done adds nothing as long as the pending links cover the need.
+- 2026-12-23 (user: short chains, step by step): `MAXPENDING` (default 2) caps the TOTAL pending + running links per part.
+  - need = min(ceil(left / rate) + SPARE - pending, MAXPENDING - pending, MAXNEW), floored at 0.
+  - The table has a `maxpnd` column.
+  - Rerun the script after links finish to step each part forward; it never queues more than 2 per part.
